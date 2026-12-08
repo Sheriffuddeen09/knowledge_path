@@ -36,6 +36,9 @@ class Post extends Model
         'live_started_at',
         'live_ended_at',
         'live_viewers_count',
+        'live_egress_id',
+        'live_broadcaster_identity',
+        'live_recording_path',
     ];
 
     protected $casts = [
@@ -50,6 +53,7 @@ class Post extends Model
     ];
 
 
+    
     public function user()
     {
         return $this->belongsTo(User::class);

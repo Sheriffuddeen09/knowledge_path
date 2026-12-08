@@ -45,5 +45,11 @@ class PostComment extends Model
     }
     
 
+    public function latestReply()
+    {
+        return $this->hasOne(PostComment::class, 'parent_id')
+            ->latestOfMany();
+    }
+
 }
 

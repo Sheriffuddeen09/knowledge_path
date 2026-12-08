@@ -18,7 +18,7 @@ use Carbon\Carbon;
 use App\Models\UserBadge;
 
 
-
+// saveProgress
 class ExamController extends Controller
 {
     // GET /api/exams
@@ -407,10 +407,9 @@ public function library()
 public function saveProgress(Request $request)
 {
     $request->validate([
-        'exam_id' => 'required|exists:exams,id',
+        'exam_id' => 'required|integer|exists:exams,id',
         'answers' => 'nullable|array',
         'current_index' => 'required|integer|min:0',
-        'remaining_seconds' => 'required|integer|min:0',
     ]);
 
     $studentId = auth()->id();
@@ -420,30 +419,30 @@ public function saveProgress(Request $request)
         'student_id' => $studentId,
     ])->first();
 
-    // ❌ No submission → cannot save
+    // No submission → cannot save
     if (!$submission) {
         return response()->json([
             'error' => 'Exam not started',
         ], 403);
     }
 
-    // ❌ Already submitted → lock
+    // Already submitted → lock
     if ($submission->submitted_at) {
         return response()->json([
             'error' => 'Exam already submitted',
         ], 403);
     }
 
-    // ✅ Save progress
+    // Save progress
     $submission->update([
         'answers' => $request->answers,
         'current_index' => $request->current_index,
-        'remaining_seconds' => $request->remaining_seconds,
         'last_saved_at' => now(),
     ]);
 
     return response()->json([
         'status' => 'saved',
+        'exam_id' => $submission->exam_id,
     ]);
 }
 

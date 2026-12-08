@@ -301,7 +301,7 @@ class NewJobForFinderMail extends Mailable
                                 color:#888;
                             "
                         >
-                            Islam Path of Knowledge
+                            An-Nuvia
                         </div>
 
                     </div>

@@ -1,0 +1,702 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+@import url('https://fonts.googleapis.com/css2?family=Great+Vibes&display=swap');
+
+
+* {
+  touch-action: auto !important;
+}
+
+@media (min-width: 310px) {
+  .ingredients-section .slide_image-flex {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 20px;
+  overflow-x: auto;
+  padding: 20px 0;
+}
+}
+@media (min-width: 768px) {
+  .ingredients-section .slide_image-flex {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 20px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 20px 0;
+}
+}
+.ingredients-section .slide_image-flex {
+  display: flex;
+  flex-direction: row;
+  justify-content: center;
+  gap: 20px;
+  flex-wrap: wrap;
+  overflow-x: auto;
+  padding: 20px 0;
+}
+
+.ingredients-section .slider-wrapper {
+  width: 250px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+}
+
+.ingredients-section .slides {
+  display: flex;
+  transition: transform 0.5s ease-in-out;
+}
+
+.ingredients-section .slide_image {
+  flex: 0 0 100%;
+}
+
+
+.testimonials h2 {
+  font-family: 'Playfair Display', serif;
+  font-size: 30px;
+  margin-bottom: 30px;
+  color: #4B3F3F;
+}
+
+/* Your row layout */
+.testimonials {
+  padding: 40px 0;
+  text-align: center;
+  display: block; /* FIX: was flex, which caused H1 and sliders to align in a row */
+}
+
+.slide_image-flex {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-start; /* was center */
+  align-items: flex-start;
+  gap: 20px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding: 20px 0;
+}
+
+
+/* Slider wrapper styling */
+.slider-wrapper {
+  width: 300px;
+  overflow: hidden; /* hides extra slides completely */
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+}
+
+.slides {
+  display: flex;
+  transition: transform 0.5s ease-in-out;
+}
+
+.slide_image {
+  flex: 0 0 100%; /* takes full width of slider-wrapper */
+  padding: 0; /* remove any padding that might cause peeking */
+}
+
+.facepack-card img {
+  width: 100%;
+  height: 200px;
+  object-fit: cover;
+  display: block; /* removes inline gap under images */
+}
+
+.facepack-card {
+  background: white;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.1);
+  transition: transform 0.3s ease;
+}
+
+.facepack-card:hover {
+  transform: translateY(-5px);
+}
+
+.card-content {
+  padding: 15px;
+  text-align: center;
+}
+
+.card-content h3 {
+  font-size: 18px;
+  margin: 0;
+}
+
+@media (max-width: 768px) {
+  .slide_image-flex {
+    flex-direction: column;
+    align-items: center;
+  }
+  .slider-wrapper {
+    width: 90%;
+  }
+}
+.my-slider-block {
+  display: block;
+  width: 100%;
+}
+
+
+/* LIGHT MODE no-scrollbar*/
+:root {
+  --primary-color:  #17191c;
+  --bg-color: #ffffff;
+  --card-color: #3B82F6;
+  --text-color: #000000;
+}
+
+.dark {
+  --bg-color: #17191c;
+  --card-color: #3B82F6;
+  --text-color: #ffffff;
+  --primary-color: #f5f5f5;
+}
+
+body {
+  background: var(--bg-color);
+  color: var(--text-color);
+  transition: all 0.3s ease;
+  overflow-x: hidden;
+}
+
+
+  header{
+    margin-bottom: 30px;
+  }
+  /* .bg-menu{
+    background-color: rgb(0, 0, 0, .7);
+  }
+  .bg-header{
+    background-color: #17191c;
+    z-index: 1000px;
+  } */
+  .transition-all {
+    transition-property: all;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    transition-duration: 150ms;
+  }
+  .hide{
+    display: none;
+    animation: hideMenu 8s ease-in-out ;
+
+  }
+  .blocked{
+    display: block;
+    animation: showMenu 0.5s ease-in-out ;
+  }
+  
+  @keyframes showMenu {
+    from{
+     transform: translateX(260px);
+    }
+    to{
+     transform: translateX(0px);
+    }
+   }
+   @keyframes hideMenu {
+     from{
+      transform: translateX(-260px);
+     }
+     to{
+      transform: translateX(-126px);
+     }
+    }
+.slider-container {
+  position: relative;
+  overflow: hidden;
+}
+
+.top-banner {
+  background: #f6f6f6;
+  color: #333;
+  padding: 6px 0;
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.slide {
+  background-size: cover;
+  background-position: center;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 1s ease-in-out;
+  position: absolute;
+  top: 0;
+  width: 100%;
+}
+
+.activeSlide {
+  opacity: 1;
+  z-index: 2;
+}
+
+.hero-overlay {
+  background: rgba(0, 0, 0, 0.5);
+  height: 100%;
+  width: 100%;
+  position: absolute;
+  top: 0;
+}
+
+.tagline {
+  color: #fff;
+  font-weight: 600;
+  margin-top: 140px;
+}
+
+.hero-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 30px;
+}
+
+.slider-btn {
+  position: absolute;
+  top: 50%;
+  width: 45px;
+  height: 45px;
+  border: none;
+  background: rgba(255, 255, 255, 0.3);
+  border-radius: 50%;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: all 0.3s ease;
+}
+
+/* .slider-btn:hover {
+  background: rgba(255, 255, 255, 0.6);
+} */
+
+.prev {
+  left: 20px;
+}
+
+.next {
+  right: 20px;
+}
+
+@media (min-width: 310px) {
+.message{
+    height: 100%;
+    top: 75px;
+  }
+  }
+  
+@media (min-width: 768px) {
+  .message{
+    height: 500px;
+    top: 56px;
+  }
+  
+}
+
+
+.scrollb{
+  scroll-snap-type: mandatory x;
+  overflow-y: scroll;
+}
+/* Hide the default mm-dd-yyyy text ONLY when no date is selected */
+.hide-date-text:invalid::-webkit-datetime-edit {
+    color: transparent;
+}
+
+/* Show the entered date normally */
+.hide-date-text::-webkit-datetime-edit:not(:empty) {
+    color: black;
+}
+
+/* Calendar icon stays visible */
+.hide-date-text::-webkit-calendar-picker-indicator {
+    position: absolute;
+    right: 12px;
+    cursor: pointer;
+}
+
+.wrapper {
+  display: inline-flex;
+}
+
+.static {
+  color: blue;
+  font-weight: bold;
+}
+
+/* .dynamic {
+  margin-left: -15px;
+  height: 20px;
+  overflow: hidden;
+  line-height: 20px;
+} */
+
+main {
+  position: relative;
+  margin-top: -1.5px;
+  font-weight: bold;
+  animation: colorChange 4s infinite alternate;
+}
+
+.text{
+  animation: colorChange 4s infinite alternate;
+}
+.texts{
+  animation: textChange 4s infinite alternate;
+}
+.files{
+  animation: filesChange 4s infinite alternate;
+}
+.admin{
+  animation: adminChange 4s infinite alternate;
+}
+/* 🔵🟢🔴 Color Changing Animation message */ ol{}
+
+@keyframes colorChange {
+  0% { color: #342d2d; }     /* Red */
+  33% { color: #21333b; }    /* Blue */
+  66% { color: #153426; }    /* Green */
+  100% { color: #352d19; }   /* Yellow */
+}
+
+@keyframes textChange {
+  0% { background-color: #666161; }     /* Red */
+  33% { background-color: #3e5f6e; }    /* Blue */
+  66% { background-color: #2c5f47; }    /* Green */
+  100% { background-color: #6a592a; }   /* Yellow */
+}
+
+@keyframes filesChange {
+  0% { background-color: #ff4d4d; }     /* Red */
+  33% { background-color: #00b7ff; }    /* Blue */
+  66% { background-color: #00c46c; }    /* Green */
+  100% { background-color: #ffb400; }   /* Yellow */
+}
+
+@keyframes adminChange {
+  0% { color: #ff4d4d; }     /* Red */
+  33% { color: #00b7ff; }    /* Blue */
+  66% { color: #00c46c; }    /* Green */
+  100% { color: #ffb400; }   /* Yellow */
+}
+
+/* Typing effect */
+main::after {
+  content: '';
+  position: absolute;
+  height: 100%;
+  width: 100%;
+  left: 0;
+  background-color: white;
+  animation: typing 5s steps(25) infinite;
+}
+
+@keyframes typing {
+  100% {
+    left: 100%;
+    margin: 0 -25px 0 10px;
+  }
+}
+
+ol {
+  list-style: none;
+  animation: topping 6s steps(3) infinite;
+  position: relative;
+  top: 0;
+}
+
+/* :disabled{
+  background-color: whitesmoke;
+} */
+
+.scroll-bar {
+  scroll-snap-type: mandatory x;
+  scroll-behavior: auto;
+}
+
+.bg-transparent{
+  background: var(0, 0, 0.7);
+}
+.rotate{
+  transform: rotate(90deg);
+}
+
+@keyframes spinFlip {
+  0% {
+    transform: rotate(0deg) scaleX(1);
+  }
+  25% {
+    transform: rotate(90deg) scaleX(-1);
+  }
+  50% {
+    transform: rotate(180deg) scaleX(1);
+  }
+  75% {
+    transform: rotate(270deg) scaleX(-1);
+  }
+  100% {
+    transform: rotate(360deg) scaleX(1);
+  }
+}
+
+.animate-logo-spin-flip {
+  animation: spinFlip 10s ease-in-out infinite;
+}
+.animate-logo-spin-flip:hover {
+  animation-play-state: paused;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes replyFlash {
+  0% { background-color: rgba(59, 130, 246, 0.4); }
+  100% { background-color: transparent; }
+}
+
+.reply-highlight {
+  animation: replyFlash 1.2s ease-out;
+}
+.blue-200 {
+  color: #0759be;
+}
+
+.btn-primary {
+  @apply bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-500;
+}
+
+.btn-secondary {
+  @apply bg-gray-300 px-4 py-2 rounded;
+}
+
+.card {
+  @apply bg-gray-100 p-4 rounded shadow;
+}
+
+.input {
+  @apply border p-2 rounded w-full;
+}
+@keyframes questionFade {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-question {
+  animation: questionFade 0.3s ease-in-out;
+}
+
+input{
+  outline: 0px;
+}
+
+textarea {
+  outline: 0px;
+}
+
+.lock{
+  animation: scaleUp 2s infinite ease-in-out;
+}
+
+@keyframes scaleUp {
+  from{
+    transform: scaleY(1);
+  }
+  to{
+    transform: scaleY(1.2);
+  }
+}
+
+.react-tel-input .flag-dropdown {
+  background: white !important;
+  border-right: 1px solid #d1d5db !important;
+}
+
+.react-tel-input .form-control {
+  background: white !important;
+}
+
+
+.iiz {
+  width: 100% !important;
+  display: block !important;
+}
+
+.iiz img {
+  width: 100% !important;
+  height: auto !important;
+}
+
+@keyframes slideIn {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.animate-slideIn {
+  animation: slideIn 0.3s ease-out;
+}
+
+@keyframes scaleOut {
+  from {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-scaleIn {
+  animation: scaleOut 0.2s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.3s ease-in-out;
+}
+
+.dots {
+  list-style-type: disc;
+  padding-left: 20px;
+}
+
+@keyframes scaleIn {
+  from {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.animate-scaleIn {
+  animation: scaleIn 0.2s ease-out;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-fadeIn {
+  animation: fadeIn 0.2s ease-in;
+}
+
+
+
+@keyframes dropdown {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-dropdown {
+  animation: dropdown 0.15s ease-out;
+}
+
+.message-bubble {
+  transition: background 0.3s ease;
+}
+
+.green-crop .ReactCrop__crop-selection {
+  border: 2px solid #22c55e !important;
+}
+
+.green-crop .ReactCrop__drag-handle {
+  background-color: #22c55e !important;
+  border: 2px solid #15803d !important;
+  width: 14px;
+  height: 14px;
+}
+
+.green-crop .ReactCrop__rule-of-thirds-line {
+  background-color: rgba(34, 197, 94, 0.4) !important;
+}
+
+@keyframes scaleY {
+  from {
+    transform: scaleY(0);
+    opacity: 0;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.ReactCrop {
+    touch-action: none !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    -webkit-touch-callout: none !important;
+}
+
+.ReactCrop img {
+    touch-action: none !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    -webkit-touch-callout: none !important;
+}
+
+.ReactCrop__crop-selection {
+    touch-action: none !important;
+}
+
+@keyframes diamondRoll {
+    0% {
+        transform: rotate(0deg) scale(1);
+    }
+    50% {
+        transform: rotate(180deg) scale(1.15);
+    }
+    100% {
+        transform: rotate(360deg) scale(1);
+    }
+}
+
+@keyframes diamondGlow {
+    0%, 100% {
+        filter: drop-shadow(0 0 5px #3b82f6);
+    }
+    50% {
+        filter: drop-shadow(0 0 18px #60a5fa);
+    }
+}
+
+.diamond-roll {
+    animation: diamondRoll 2s linear infinite,
+               diamondGlow 1.5s ease-in-out infinite;
+} 

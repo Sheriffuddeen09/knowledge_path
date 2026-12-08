@@ -11,6 +11,6 @@
 
     <p>You can try sending another request to the Student or choose a different Schedule.</p>
 
-    <p>Thank you,<br>Islam Path Of Knowledge</p>
+    <p>Thank you,<br>An-Nuvia</p>
 </body>
 </html>

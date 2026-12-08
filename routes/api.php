@@ -76,10 +76,169 @@ use App\Http\Controllers\JobPostController;
 use App\Http\Controllers\ProductVisibilityController;
 use App\Http\Controllers\ReelController;
 use App\Http\Controllers\LiveVideoController;
+use App\Http\Controllers\LiveKitWebhookController;
+use App\Http\Controllers\TranslationController;
+use App\Http\Controllers\UserUpgradeController;
+use App\Http\Controllers\ProfileUpgradeController;
+use App\Http\Controllers\UpgradeQuestionController;
+use App\Http\Controllers\AuthorController;
+use App\Http\Controllers\UserFollowerController;
 
-// }/comments
+Route::middleware('auth:sanctum')->group(function () {
+// save-progress
+    Route::middleware('auth:sanctum')->post(
+    '/author/generate-public-link',
+    [AuthorController::class, 'generatePublicLink']
+);
+    Route::post('/author/profile', [
+        AuthorController::class,
+        'saveProfile'
+    ]);
+
+    Route::put('/author/profile', [
+        AuthorController::class,
+        'saveProfile'
+    ]);
+
+    // Purchase content
+    Route::post('/author/purchase-content', [
+        AuthorController::class,
+        'createPurchaseContent'
+    ]);
+
+    Route::get('/author/purchase-content', [
+        AuthorController::class,
+        'myPurchaseContents'
+    ]);
+
+    Route::delete('/author/purchase-content/{id}', [
+        AuthorController::class,
+        'deletePurchaseContent'
+    ]);
+
+    Route::get('/author/profile', [
+        AuthorController::class,
+        'myProfile'
+    ]);
+});
+
+Route::get('/authors/{username}', [
+    AuthorController::class,
+    'publicProfile'
+]);
+
+// user-status
+
 Route::middleware('auth:sanctum')->group(function () {
 
+    Route::get('/following/ids', [
+        UserFollowerController::class,
+        'followingIds'
+    ]);
+
+    Route::post('/users/{user}/follow', [
+        UserFollowerController::class,
+        'follow'
+    ]);
+
+    Route::delete('/users/{user}/follow', [
+        UserFollowerController::class,
+        'unfollow'
+    ]);
+
+});
+
+
+Route::middleware('auth:sanctum')->group(function () {
+
+    // Profile upgrade
+    Route::get('/profile-upgrade', [
+        ProfileUpgradeController::class,
+        'index',
+    ]);
+
+    Route::post('/profile-upgrade', [
+        ProfileUpgradeController::class,
+        'save',
+    ]);
+
+     
+
+    // Question Page
+    Route::post('/upgrade-questions', [
+        UpgradeQuestionController::class,
+        'store',
+    ]);
+
+    Route::get('/my-question-page/questions', [
+        UpgradeQuestionController::class,
+        'index',
+    ]);
+
+    Route::post('/my-question-page/questions/{question}/approve', [
+        UpgradeQuestionController::class,
+        'approve',
+    ]);
+
+    Route::post('/my-question-page/questions/{question}/reject', [
+        UpgradeQuestionController::class,
+        'reject',
+    ]);
+
+    Route::get('/my-asked-questions', [
+        UpgradeQuestionController::class,
+        'myQuestions',
+    ]);
+});
+
+ 
+
+
+// profile
+Route::middleware('auth:sanctum')->post(
+    '/products/{product}/view',
+    [PostController::class, 'markProductViewed']
+);
+// reelCount
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post('/translate', [
+        TranslationController::class,
+        'translate'
+    ]);
+});
+
+
+Route::post(
+    '/livekit/webhook',
+    LiveKitWebhookController::class
+);
+
+
+Route::post('/livekit/webhook', [LiveVideoController::class, 'webhook']);
+
+Route::middleware('auth:sanctum')->group(function () {
+
+    Route::get(
+        '/live/{post}/viewer-token',
+        [LiveVideoController::class, 'viewerToken']
+    );
+
+});
+
+Route::middleware('auth:sanctum')->group(function () {
+
+    Route::get(
+        '/live/{post}/replay',
+        [LiveVideoController::class, 'replay']
+    );
+
+});
+ 
+ 
+
+Route::middleware('auth:sanctum')->group(function () {
+
+    
     Route::post(
         '/live/start',
         [LiveVideoController::class, 'start']
@@ -90,7 +249,19 @@ Route::middleware('auth:sanctum')->group(function () {
         [LiveVideoController::class, 'join']
     );
 
-    Route::post('/live/{post}/view', [LiveController::class, 'view']);
+    Route::patch(
+    '/live/{post}/description',
+    [LiveVideoController::class, 'updateDescription']
+        );
+            
+
+    Route::post('/live/{post}/record', [
+        LiveVideoController::class,
+        'startRecording'
+    ]);
+
+
+    Route::post('/live/{post}/view', [LiveVideoController::class, 'view']);
 
     Route::post(
         '/live/{post}/end',
@@ -205,10 +376,10 @@ Route::middleware('auth:sanctum')->group(function () {
         ReelController::class,
         'store'
     ]);
-
+Route::get('/reels/my', [ReelController::class, 'myReels']);
 
 });
-
+// /teacher-request/
 Route::middleware('auth:sanctum')->group(function () {
 
 
@@ -542,7 +713,7 @@ Route::middleware('auth:sanctum')->group(function () {
         '/proposals-get',
         [ProposalController::class,'index']
     );
-// /job-profile
+    
     Route::post(
         '/teacher-request/{proposal}',
         [TeacherRequestController::class,'send']
@@ -842,6 +1013,10 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/chat/profile/{user}', [ChatController::class, 'getPrivateChatId']);
     Route::get('/chat/user/{user}', [ChatController::class, 'getPrivateChat']);
 
+    Route::get('/create-chat/user/{user}', [
+        ChatController::class,
+        'getOrCreateChat'
+    ]);
     Route::post(
         '/chats/{chat}/auto-verify',
         [ChatController::class, 'autoVerify']
@@ -1016,16 +1191,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
     Route::get('/orders/count', [OrderController::class, 'count']);
     Route::post('/orders/seen', [OrderController::class, 'markAsSeen']);
-    
-
-    // Route::post('/stripe/create-intent', [PaymentController::class, 'createPaymentIntent']);
-    // Route::post('/stripe/webhook', [PaymentController::class, 'stripeWebhook']);
-    // Route::post('/payment/update-ref', [PaymentController::class, 'updateRef']);
-    // 
-
-    // Route::post('/paypal/verify', [PaymentController::class, 'verifyPaypal']);
-
-    // Route::post('/paystack/webhook', [PaymentController::class, 'paystackWebhook']);
+     
     });
 
     Route::middleware('auth:sanctum')->group(function () {
@@ -1081,12 +1247,16 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/notifications/read/{id}', [NotificationController::class, 'markAsReadNotification']);
     });
 
-    // Video Stream
+    Route::get('/teacher/reviews/notifications', [TeacherFormController::class, 'reviewNotification']);
+
+    // proposalNotification
     Route::get('/video/stream/{video}', [PostStreamController::class, 'stream']);
 
 
-// Post
+// /teacher-request/
 Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/public-videos', [PostController::class, 'videoIndex']);
+    Route::get('/posts/{post}', [PostController::class, 'showLive']);
     Route::post('/posts', [PostController::class, 'store']);
     Route::get('/posts-get', [PostController::class, 'index']);
     Route::get('/posts-get-video', [PostController::class, 'indexVideo']);
@@ -1119,7 +1289,7 @@ Route::middleware('auth:sanctum')->group(function () {
 
 
 
-    // Comment library
+    // Comment library  /chat/user/
     Route::get('/posts/{post}/comments', [PostCommentController::class, 'index']);
     Route::post('/posts/{post}/comments', [PostCommentController::class, 'store']);
     Route::get('/comments/{comment}/reactions', [PostCommentController::class, 'reactions']);
@@ -1170,7 +1340,7 @@ Route::middleware('auth:sanctum')->group(function () {
     PostController::class,
     'nextVideo'
     ]);
-// /posts-get
+//replies
         Route::get('/post/{post}/previous-video', [
             PostController::class,
             'previousVideo'
@@ -1180,6 +1350,11 @@ Route::middleware('auth:sanctum')->group(function () {
             PostController::class,
             'resetVideoViews'
         ]);
+
+        Route::middleware('auth:sanctum')->post(
+                '/feed/reels/{postId}/view',
+                [PostController::class, 'markFeedReel']
+            );
 
     //  count
     Route::get('/post-count', [NotificationController::class, 'postCount']);
@@ -1246,7 +1421,7 @@ Route::middleware('auth:sanctum')->group(function () {
   
 });
 
-//download check-phone
+//user-status
 
 Route::middleware('auth:sanctum')->get(
     '/user/badges',
@@ -1352,7 +1527,7 @@ Route::middleware('auth:sanctum')->group(function () {
   
 });
 
-
+// reels
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/chats/{chat}/block', [ChatBlockController::class, 'block']);
     Route::delete('/chats/{chat}/unblock', [ChatBlockController::class, 'unblock']);
@@ -1582,14 +1757,6 @@ Route::middleware('auth:sanctum')->get('/admin/reports', [VideoController::class
 });
 
 
-Route::post('/send-otp', [OtpController::class, 'sendOtp']);
-Route::post('/verify-otp', [OtpController::class, 'verifyOtp']);
-
-Route::post('/register', [RegisterController::class, 'register']);
-Route::post('/notification-badge', [RegisterController::class, 'myNotifications']);
-Route::post('/login', [LoginController::class, 'login']);
-Route::middleware('auth:sanctum')->post('/logout', [LoginController::class, 'logout']);
-Route::middleware('auth:sanctum')->delete('/delete-account', [LoginController::class, 'deleteAccount']);
 
 
 
@@ -1618,23 +1785,21 @@ Route::post('/check-phone', function (Illuminate\Http\Request $request) {
 Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
     return $request->user();
 });
-
 Route::middleware('auth:sanctum')->get('/user-status', function (Request $request) {
-    $user = $request->user();
 
-    if ($user) {
-        return response()->json([
-            'status' => 'logged_in',
-            'user' => $user,
-            'admin_choice' => $user->admin_choice,
-            'teacher_profile_completed' => $user->teacher_profile_completed
-        ]);
-    }
+    $user = $request->user()->load('upgrade');
 
     return response()->json([
-        'status' => 'guest'
+        'status' => 'logged_in',
+        'user' => $user,
+        'user_upgrade' => $user->upgrade,
+        'admin_choice' => $user->admin_choice,
+        'teacher_profile_completed' => $user->teacher_profile_completed,
+        'is_upgraded' => $user->isUpgraded(),
+        'can_be_tagged' => $user->canBeTagged(),
     ]);
 });
+
 
 Route::post('/forgot-password', [ForgotPasswordController::class, 'sendResetLink']);
 Route::post('/reset-password', [ResetPasswordController::class, 'resetPassword']);
@@ -1664,13 +1829,12 @@ Route::middleware('auth:sanctum')->group(function () {
 
         
     });
-
+// /live-class/respond
     Route::get('/teacher/reviews/{teacher_id}', [TeacherFormController::class, 'teacherReviews']);
     Route::middleware('auth:sanctum')->get(
     '/teacher/reviews',
     [TeacherFormController::class, 'teacherReviewHome']
 );
-    Route::get('/teacher/reviews/notifications', [TeacherFormController::class, 'reviewNotification']);
 
     Route::middleware('auth:sanctum')->group(function () {
         Route::post('/teacher/review', [TeacherFormController::class, 'submitReview']);
@@ -1687,3 +1851,12 @@ Route::middleware('auth:sanctum')->group(function () {
         return response()->json(['message' => 'Admin dashboard']);
     })->name('admin.dashboard');
 });
+
+Route::post('/send-otp', [OtpController::class, 'sendOtp']);
+Route::post('/verify-otp', [OtpController::class, 'verifyOtp']);
+
+Route::post('/register', [RegisterController::class, 'register']);
+Route::post('/notification-badge', [RegisterController::class, 'myNotifications']);
+Route::post('/login', [LoginController::class, 'login']);
+Route::middleware('auth:sanctum')->post('/logout', [LoginController::class, 'logout']);
+Route::middleware('auth:sanctum')->delete('/delete-account', [LoginController::class, 'deleteAccount']);

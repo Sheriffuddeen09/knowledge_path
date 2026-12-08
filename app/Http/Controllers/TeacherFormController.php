@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Log;
 use App\Models\TeacherRequest;
 use App\Models\LiveClassRequest;
 use App\Models\TeacherReview;
+use App\Events\UserActivityUpdated;
 
 
 class TeacherFormController extends Controller
@@ -25,9 +26,11 @@ class TeacherFormController extends Controller
      * Store teacher form details
      */
 
-    public function store(Request $request)
+   
+public function store(Request $request)
 {
-    $otherId = Coursetitle::whereRaw('LOWER(name) = ?', ['other'])->value('id');
+    $otherId = Coursetitle::whereRaw('LOWER(name) = ?', ['other'])
+        ->value('id');
 
     $validator = Validator::make($request->all(), [
         'coursetitle_id' => 'required|exists:coursetitles,id',
@@ -42,56 +45,107 @@ class TeacherFormController extends Controller
     ]);
 
     if ($validator->fails()) {
-        return response()->json(['errors' => $validator->errors()], 422);
+        return response()->json([
+            'errors' => $validator->errors()
+        ], 422);
     }
 
-    // 1️⃣ Create teacher profile
-    $teacherForm = TeacherForm::create([
-        'user_id' => $request->user()->id,
-        'coursetitle_id' => $request->coursetitle_id,
-        'qualification' => $request->qualification,
-        'experience' => $request->experience,
-        'specialization' => $request->specialization,
-        'course_payment' => $request->course_payment,
-        'currency' => $request->currency,
-        'compliment' => $request->compliment,
-        'logo' => $request->file('logo')?->store('teacher_logos', 'public'),
-        'cv' => $request->file('cv')?->store('teacher_cvs', 'public'),
-    ]);
+    $user = $request->user();
 
-    // 2️⃣ Update teacher user info
-    $user = auth()->user();
-    $user->teacher_profile_completed = 1;
-    $user->teacher_info = json_encode($teacherForm);
-    $user->save();
+    try {
 
-    // 3️⃣ Notify all students about new teacher
-    User::where('role', 'student')
-        ->where('id', '!=', $user->id) // avoid notifying self
-        ->get()
-        ->each(function ($student) use ($user) {
-            Notification::create([
-                'user_id' => $student->id,
-                'type' => 'teacher_suggestion',
-                'data' => json_encode([
-                    'teacher_name' => $user->first_name . ' ' . $user->last_name,
-                    'teacher_id' => $user->id,
-                ]),
-                'redirect_url' => '/get-mentor',
-                'read' => false,
+        // Save the teacher profile and notifications in one transaction.
+        $studentIds = DB::transaction(function () use ($request, $user) {
+
+            // 1. Create teacher profile.
+            $teacherForm = TeacherForm::create([
+                'user_id' => $user->id,
+                'coursetitle_id' => $request->coursetitle_id,
+                'qualification' => $request->qualification,
+                'experience' => $request->experience,
+                'specialization' => $request->specialization,
+                'course_payment' => $request->course_payment,
+                'currency' => $request->currency,
+                'compliment' => $request->compliment,
+                'logo' => $request->file('logo')
+                    ?->store('teacher_logos', 'public'),
+                'cv' => $request->file('cv')
+                    ?->store('teacher_cvs', 'public'),
             ]);
+
+            // 2. Update teacher user information.
+            $user->teacher_profile_completed = 1;
+            $user->teacher_info = json_encode($teacherForm);
+            $user->save();
+
+            // 3. Find all students.
+            $studentIds = User::where('role', 'student')
+                ->where('id', '!=', $user->id)
+                ->pluck('id');
+
+            // 4. Create a saved notification for every student.
+            foreach ($studentIds as $studentId) {
+
+                Notification::create([
+                    'user_id' => $studentId,
+                    'type' => 'teacher_suggestion',
+                    'data' => json_encode([
+                        'teacher_name' => trim(
+                            $user->first_name . ' ' . $user->last_name
+                        ),
+                        'teacher_id' => $user->id,
+                    ]),
+                    'redirect_url' => '/get-mentor',
+                    'read' => false,
+                ]);
+            }
+
+            return $studentIds;
         });
 
-    \Log::info('Teacher profile completed', [
-        'user_id' => $user->id,
-        'completed' => $user->teacher_profile_completed
-    ]);
+        // 5. Broadcast after the database transaction has committed.
+        foreach ($studentIds as $studentId) {
 
-    return response()->json([
-        'status' => true,
-        'message' => 'Teacher profile completed successfully',
-    ]);
+            broadcast(new UserActivityUpdated(
+                recipientId: (int) $studentId,
+                type: 'teacher_available',
+                entityId: (int) $user->id,
+                data: [
+                    'teacher_id' => $user->id,
+                    'teacher_name' => trim(
+                        $user->first_name . ' ' . $user->last_name
+                    ),
+                    'coursetitle_id' => $request->coursetitle_id,
+                    'redirect_url' => '/get-mentor',
+                ]
+            ));
+        }
+
+        Log::info('Teacher profile completed', [
+            'user_id' => $user->id,
+            'completed' => $user->teacher_profile_completed,
+            'students_notified' => $studentIds->count(),
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Teacher profile completed successfully',
+        ]);
+
+    } catch (\Throwable $e) {
+
+        Log::error('Teacher profile completion failed', [
+            'user_id' => $user->id,
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'status' => false,
+            'message' => 'Unable to complete teacher profile. Please try again.',
+        ], 500);
+    }
 }
+
 
 public function allTeachers()
 {

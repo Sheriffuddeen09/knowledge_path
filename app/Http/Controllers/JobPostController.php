@@ -18,6 +18,9 @@ use App\Models\JobApplication;
 use App\Models\Notification;
 use App\Models\JobProfile;
 use App\Models\NewJobForFinderMail;
+use App\Models\User;
+use App\Events\UserActivityUpdated;
+use Illuminate\Support\Facades\Log;
 
 
 class JobPostController extends Controller
@@ -787,93 +790,217 @@ public function pendingJobs(Request $request)
 }
 
 
-        public function approve($id)
-        {
-            $job = JobPost::with(['user', 'category'])->findOrFail($id);
+        
+public function approve($id)
+{
+    $job = JobPost::with(['user', 'category'])->findOrFail($id);
 
-            if ($job->status !== 'pending') {
-                return response()->json([
-                    'message' => 'This job has already been processed.'
-                ], 422);
+    if ($job->status !== 'pending') {
+        return response()->json([
+            'success' => false,
+            'message' => 'This job has already been processed.',
+        ], 422);
+    }
+
+    DB::beginTransaction();
+
+    try {
+
+        // 1. Approve the job
+        $job->status = 'accepted';
+        $job->approved_by = auth()->id();
+        $job->approved_at = now();
+        $job->save();
+
+        $author = $job->user;
+
+        $authorName = $author
+            ? trim($author->first_name . ' ' . $author->last_name)
+            : 'A company';
+
+        if (!$authorName) {
+            $authorName = 'A company';
+        }
+
+        // 2. Find job seekers whose category matches this job
+        $jobFinders = JobProfile::where('type', 'finder')
+            ->whereNotNull('user_id')
+            ->where('job_category_id', $job->job_category_id)
+            ->with('user')
+            ->get();
+
+        // 3. Send email to matching job finders
+        foreach ($jobFinders as $finder) {
+
+            if (!$finder->user || !$finder->user->email) {
+                continue;
             }
 
-            $job->update([
-                'status' => 'accepted',
-                'approved_by' => auth()->id(),
-                'approved_at' => now(),
-            ]);
- 
+            Mail::to($finder->user->email)
+                ->send(new NewJobForFinderMail($job));
+        }
 
-            $jobFinders = JobProfile::where('type', 'finder')
-                ->whereNotNull('user_id')
-                ->where('job_category_id', $job->job_category_id)
-                ->with('user')
-                ->get();
+        // 4. Start building the notification recipient list
+        $recipientIds = collect();
 
-            foreach ($jobFinders as $jobFinder) {
+        // Add matching job finders
+        $recipientIds = $recipientIds->merge(
+            $jobFinders->pluck('user_id')
+        );
 
-                // Don't notify the job creator if they also have a finder profile
-                if ((int) $jobFinder->user_id === (int) $job->user_id) {
-                    continue;
-                }
-        
+        // 5. Add private chat contacts if author has
+        // an approved upgrade with tagging enabled
+        $upgrade = $author?->upgrade;
 
-                Notification::create([
-                    'user_id' => $jobFinder->user_id,
-                    'type' => 'new_job',
+        if (
+            $author &&
+            $upgrade &&
+            $upgrade->status === 'approved' &&
+            $upgrade->tag_enabled
+        ) {
 
-                    'data' => json_encode([
-                        'job_id' => $job->id,
-                        'title' => $job->title,
+            $chatUserIds = DB::table('chat_user as my_chat')
+                ->join(
+                    'chat_user as other_chat',
+                    'my_chat.chat_id',
+                    '=',
+                    'other_chat.chat_id'
+                )
+                ->join(
+                    'chats',
+                    'chats.id',
+                    '=',
+                    'my_chat.chat_id'
+                )
+                ->where('my_chat.user_id', $author->id)
+                ->where('chats.type', 'private')
+                ->where('other_chat.user_id', '!=', $author->id)
+                ->pluck('other_chat.user_id');
 
-                        'company_name' => $job->user
-                            ? trim(
-                                $job->user->first_name . ' ' .
-                                $job->user->last_name
-                            )
-                            : null,
+            $recipientIds = $recipientIds->merge($chatUserIds);
+        }
 
-                        'category' => $job->category?->name,
-                    ]),
+        // 6. Add the author's followers
+        if ($author) {
 
-                    'redirect_url' => '/job-finder',
-                ]);
-        
-                if ($jobFinder->user?->email) {
+            $followerIds = DB::table('user_followers')
+                ->where('user_id', $author->id)
+                ->pluck('follower_id');
 
-                    Mail::to($jobFinder->user->email)
-                        ->send(
-                            new NewJobForFinderMail(
-                                $job->fresh([
-                                    'user',
-                                    'category',
-                                ]),
-                                $jobFinder->user
-                            )
-                        );
-                }
-            }
- 
+            $recipientIds = $recipientIds->merge($followerIds);
+        }
 
-            Mail::to($job->user->email)
-                ->send(
-                    new JobApprovedMail(
-                        $job->fresh([
-                            'user',
-                            'category',
-                        ])
-                    )
-                );
+        // 7. Remove duplicates and exclude the job creator
+        $recipientIds = $recipientIds
+            ->map(fn ($userId) => (int) $userId)
+            ->unique()
+            ->reject(fn ($userId) =>
+                $author && $userId === (int) $author->id
+            )
+            ->values();
 
-            return response()->json([
-                'success' => true,
-                'message' => 'Job approved successfully.',
-                'job' => $job->fresh([
-                    'user',
-                    'category',
+        // 8. Create one notification for each targeted recipient
+        foreach ($recipientIds as $recipientId) {
+
+            Notification::create([
+                'user_id' => $recipientId,
+                'type' => 'new_job',
+                'data' => json_encode([
+                    'job_id' => $job->id,
+                    'title' => $job->title,
+                    'company_name' => $authorName,
+                    'category' => $job->category?->name,
                 ]),
+                'redirect_url' => '/job-finder',
+                'read' => false,
             ]);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 9. BROADCAST APPROVED JOB TO ALL USERS THROUGH REVERB
+        |--------------------------------------------------------------------------
+        |
+        | This is separate from targeted notifications.
+        | Every other registered user receives the event.
+        | The event is broadcast only after the transaction commits.
+        |
+        */
+
+        $broadcastRecipientIds = User::query()
+            ->where('id', '!=', $author?->id ?? 0)
+            ->pluck('id');
+
+        foreach ($broadcastRecipientIds as $recipientId) {
+
+            DB::afterCommit(function () use (
+                $recipientId,
+                $job,
+                $authorName
+            ) {
+
+                broadcast(new UserActivityUpdated(
+                    recipientId: (int) $recipientId,
+
+                    type: 'new_job',
+
+                    entityId: (int) $job->id,
+
+                    data: [
+                        'job_id' => (int) $job->id,
+                        'title' => $job->title,
+                        'company_name' => $authorName,
+                        'category' => $job->category?->name,
+                        'user_id' => (int) $job->user_id,
+                        'status' => 'accepted',
+                        'visibility' => 'public',
+                    ]
+                ));
+
+                Log::info(
+                    'JOB REALTIME: Approved job broadcast after commit',
+                    [
+                        'job_id' => $job->id,
+                        'recipient_id' => $recipientId,
+                        'company_name' => $authorName,
+                    ]
+                );
+
+            });
+        }
+
+        // 10. Send approval email to the job creator
+        if ($author && $author->email) {
+
+            Mail::to($author->email)
+                ->send(new JobApprovedMail($job));
+        }
+
+        DB::commit();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Job approved successfully.',
+            'job' => $job->fresh(['user', 'category']),
+            'notifications_sent' => $recipientIds->count(),
+            'realtime_recipients' => $broadcastRecipientIds->count(),
+        ]);
+
+    } catch (\Throwable $e) {
+
+        DB::rollBack();
+
+        Log::error('Job approval failed', [
+            'job_id' => $id,
+            'error' => $e->getMessage(),
+        ]);
+
+        return response()->json([
+            'success' => false,
+            'message' => 'Failed to approve job. Please try again.',
+        ], 500);
+    }
+}
 
 
 

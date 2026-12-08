@@ -180,7 +180,79 @@ class User extends Authenticatable
         )->wherePivot('status', 'accepted');
     }
 
-    public function allFriendIds()
+    public function upgrade()
+    {
+        return $this->hasOne(UserUpgrade::class, 'user_id');
+    }
+
+public function followers()
+{
+    return $this->belongsToMany(
+        User::class,
+        'user_followers',
+        'user_id',
+        'follower_id'
+    )->withTimestamps();
+}
+
+public function following()
+{
+    return $this->belongsToMany(
+        User::class,
+        'user_followers',
+        'follower_id',
+        'user_id'
+    )->withTimestamps();
+}
+
+public function upgradeQuestions()
+{
+    return $this->hasMany(UpgradeQuestion::class);
+}
+
+public function isUpgraded()
+{
+    return $this->upgrade?->status === 'approved';
+}
+
+public function canBeTagged()
+{
+    return $this->isUpgraded()
+        && $this->upgrade->tag_enabled;
+}
+
+
+public function askedUpgradeQuestions()
+{
+    return $this->hasMany(UpgradeQuestion::class, 'asked_by_user_id');
+}
+
+
+public function isQuestionPage(): bool
+{
+    return $this->upgrade()
+        ->where('status', 'approved')
+        ->where('profile_type', 'question_page')
+        ->exists();
+}
+
+public function isAuthor(): bool
+{
+    return $this->upgrade()
+        ->where('status', 'approved')
+        ->where('profile_type', 'author')
+        ->exists();
+}
+
+public function isMarketer(): bool
+{
+    return $this->upgrade()
+        ->where('status', 'approved')
+        ->where('profile_type', 'marketer')
+        ->exists();
+}
+
+public function allFriendIds()
 {
     $studentFriends = \DB::table('student_friend_requests')
         ->where('status', 'accepted')
@@ -216,6 +288,37 @@ class User extends Authenticatable
         ->values();
 }
 
+
+public function authorProfile()
+{
+    return $this->hasOne(AuthorProfile::class);
+}
+
+public function isFollowing($userId): bool
+{
+    return $this->following()
+        ->where('user_id', $userId)
+        ->exists();
+}
+
+// Check whether another user follows this user.
+public function isFollowedBy($userId): bool
+{
+    return $this->followers()
+        ->where('follower_id', $userId)
+        ->exists();
+}
+
+
+public function approvedUpgradeQuestions()
+{
+    return $this->hasMany(
+        \App\Models\UpgradeQuestion::class,
+        'user_id'
+    )
+    ->where('status', 'approved')
+    ->whereNotNull('answer');
+}
 
 
     // Mass assignable

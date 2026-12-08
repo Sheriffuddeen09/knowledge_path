@@ -64,12 +64,6 @@ class ProductVisibilityController extends Controller
         ], 422);
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | Do not allow another upgrade while current visibility is active
-    |--------------------------------------------------------------------------
-    */
-
     if (
         $product->visibility_unlocked &&
         $product->visibility_expires_at &&
@@ -80,21 +74,25 @@ class ProductVisibilityController extends Controller
         ], 403);
     }
 
-    $totalBadges = UserBadge::where('user_id', $user->id)
-        ->sum('badges');
-
-    if ($totalBadges < $plan['badges']) {
-        return response()->json([
-            'message' => "You need {$plan['badges']} badges."
-        ], 403);
-    }
-
+    // Lock and verify the badge balance inside the transaction
     DB::transaction(function () use (
         $product,
         $user,
         $plan,
         $request
     ) {
+
+        $totalBadges = UserBadge::where('user_id', $user->id)
+            ->lockForUpdate()
+            ->sum('badges');
+
+        if ($totalBadges < $plan['badges']) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'badges' => [
+                    "You need {$plan['badges']} badges."
+                ]
+            ]);
+        }
 
         UserBadge::create([
             'user_id' => $user->id,
@@ -108,301 +106,226 @@ class ProductVisibilityController extends Controller
 
         $product->update([
             'visibility' => $request->visibility,
-
             'visibility_unlocked' => true,
-
             'visibility_badges' => $plan['badges'],
-
             'visibility_started_at' => $startedAt,
-
             'visibility_expires_at' => $expiresAt,
         ]);
     });
 
-    $product->refresh();
+    $product->refresh()->load('images');
+
+    $this->attachProductImageUrls(collect([$product]));
 
     return response()->json([
         'message' => 'Product visibility updated successfully.',
+        'product' => $product,
+        'visibility' => $product->visibility,
+        'visibility_started_at' => $product->visibility_started_at,
+        'visibility_expires_at' => $product->visibility_expires_at,
+    ]);
+}
 
-        'product' => $product->load('images'),
+    public function index(Request $request)
+{
+    $user = $request->user();
+
+    $products = Product::with('images')
+        ->withCount('reviews')
+        ->where('user_id', $user->id)
+        ->latest()
+        ->get();
+
+    $products->transform(function ($product) {
+
+        $expired = false;
+
+        if (
+            $product->visibility_unlocked &&
+            $product->visibility_expires_at
+        ) {
+            $expired = now()->greaterThan(
+                $product->visibility_expires_at
+            );
+        }
+
+        $product->visibility_expired = $expired;
+
+        $product->visibility_active =
+            $product->visibility_unlocked && !$expired;
+
+        if ($product->visibility) {
+
+            $plan = $this->visibilityPlan(
+                $product->visibility
+            );
+
+            $product->visibility_label = $plan['label'] ?? null;
+
+            $product->visibility_months = $plan['months'] ?? null;
+
+        } else {
+
+            $product->visibility_label = 'Only your location';
+
+            $product->visibility_months = 0;
+        }
+
+        return $product;
+    });
+
+    // Attach R2 image URLs
+    $this->attachProductImageUrls($products);
+
+    return response()->json([
+        'products' => $products,
+    ]);
+}
+     
+public function destroy(Request $request, $id)
+{
+    $user = $request->user();
+
+    $product = Product::where('id', $id)
+        ->where('user_id', $user->id)
+        ->firstOrFail();
+
+    if (
+        !$product->visibility_expires_at ||
+        now()->lessThanOrEqualTo(
+            $product->visibility_expires_at
+        )
+    ) {
+        return response()->json([
+            'message' => 'You can only delete expired visibility.'
+        ], 403);
+    }
+
+    $product->update([
+        'visibility' => null,
+        'visibility_unlocked' => false,
+        'visibility_badges' => 0,
+        'visibility_started_at' => null,
+        'visibility_expires_at' => null,
+    ]);
+
+    return response()->json([
+        'message' => 'Product visibility removed successfully.',
+        'product' => $product->fresh(),
+    ]);
+}
+
+
+        public function update(Request $request, $id)
+{
+    $request->validate([
+        'visibility' => 'required|in:25,50,75,100',
+    ]);
+
+    $user = $request->user();
+
+    $product = Product::where('id', $id)
+        ->where('user_id', $user->id)
+        ->firstOrFail();
+
+    $requiredBadges = $this->badgeRequired(
+        $request->visibility
+    );
+
+    $visibilityRank = [
+        'location' => 0,
+        '25' => 1,
+        '50' => 2,
+        '75' => 3,
+        '100' => 4,
+    ];
+
+    $currentVisibility = $product->visibility ?? 'location';
+
+    $currentRank = $visibilityRank[$currentVisibility] ?? 0;
+
+    $newRank = $visibilityRank[$request->visibility];
+
+    $isExpired =
+        $product->visibility_expires_at &&
+        now()->greaterThanOrEqualTo(
+            $product->visibility_expires_at
+        );
+
+    if ($newRank < $currentRank) {
+        return response()->json([
+            'message' => 'You cannot select a lower visibility level than your current level.',
+        ], 422);
+    }
+
+    if (
+        $newRank === $currentRank &&
+        $currentRank > 0 &&
+        !$isExpired
+    ) {
+        return response()->json([
+            'message' => 'Your product already has this visibility level. You can renew it after it expires.',
+        ], 422);
+    }
+
+    DB::transaction(function () use (
+        $product,
+        $request,
+        $requiredBadges,
+        $user
+    ) {
+
+        $totalBadges = UserBadge::where('user_id', $user->id)
+            ->lockForUpdate()
+            ->sum('badges');
+
+        if ($totalBadges < $requiredBadges) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'badges' => [
+                    "You need {$requiredBadges} badges to unlock this visibility."
+                ]
+            ]);
+        }
+
+        UserBadge::create([
+            'user_id' => $user->id,
+            'badges' => -$requiredBadges,
+            'source' => 'registration',
+        ]);
+
+        $product->update([
+            'visibility' => $request->visibility,
+            'visibility_badges' => $requiredBadges,
+            'visibility_unlocked' => true,
+            'visibility_unlocked_at' => now(),
+            'visibility_started_at' => now(),
+            'visibility_expires_at' => now()->addDays(30),
+        ]);
+    });
+
+    $product->refresh()->load('images');
+
+    $this->attachProductImageUrls(collect([$product]));
+
+    return response()->json([
+        'status' => true,
+
+        'message' => $isExpired
+            ? 'Product visibility successfully renewed.'
+            : 'Product visibility successfully upgraded.',
+
+        'product' => $product,
 
         'visibility' => $product->visibility,
+
+        'badges_spent' => $requiredBadges,
+
+        'remaining_badges' => $this->totalBadges(),
 
         'visibility_started_at' => $product->visibility_started_at,
 
         'visibility_expires_at' => $product->visibility_expires_at,
     ]);
 }
-
-    public function index(Request $request)
-    {
-        $user = $request->user();
-
-        $products = Product::with('images')
-            ->withCount('reviews')
-            ->where('user_id', $user->id)
-            ->latest()
-            ->get();
-
-        $products->transform(function ($product) {
-
-            $expired = false;
-
-            if (
-                $product->visibility_unlocked &&
-                $product->visibility_expires_at
-            ) {
-
-                $expired =
-                    now()->greaterThan(
-                        $product->visibility_expires_at
-                    );
-
-            }
-
-            $product->visibility_expired =
-                $expired;
-
-            $product->visibility_active =
-                $product->visibility_unlocked &&
-                !$expired;
-
-            if ($product->visibility) {
-
-                $plan =
-                    $this->visibilityPlan(
-                        $product->visibility
-                    );
-
-                $product->visibility_label =
-                    $plan['label'] ?? null;
-
-                $product->visibility_months =
-                    $plan['months'] ?? null;
-
-            } else {
-
-                $product->visibility_label =
-                    'Only your location';
-
-                $product->visibility_months =
-                    0;
-
-            }
-
-            return $product;
-
-        });
-
-        return response()->json([
-            'products' => $products,
-        ]);
-    }
-
-
-     
-
-    public function destroy(
-        Request $request,
-        $id
-    ) {
-
-        $user = $request->user();
-
-        $product = Product::where(
-            'id',
-            $id
-        )
-        ->where(
-            'user_id',
-            $user->id
-        )
-        ->firstOrFail();
-
-
-
-        if (
-            !$product->visibility_expires_at ||
-            now()->lessThanOrEqualTo(
-                $product->visibility_expires_at
-            )
-        ) {
-
-            return response()->json([
-                'message' =>
-                    'You can only delete expired visibility.'
-            ], 403);
-
-        }
-
-
-        $product->update([
-
-            'visibility' =>
-                null,
-
-            'visibility_unlocked' =>
-                false,
-
-            'visibility_badges' =>
-                0,
-
-            'visibility_started_at' =>
-                null,
-
-            'visibility_expires_at' =>
-                null,
-
-        ]);
-
-
-        return response()->json([
-
-            'message' =>
-                'Product visibility removed successfully.',
-
-            'product' =>
-                $product->fresh(),
-
-        ]);
-
-    }
-        
-        public function update(Request $request, $id)
-        {
-            $request->validate([
-                'visibility' => 'required|in:25,50,75,100',
-            ]);
-
-            $product = Product::where('id', $id)
-                ->where('user_id', auth()->id())
-                ->firstOrFail();
-
-            $requiredBadges = $this->badgeRequired(
-                $request->visibility
-            );
-
-            $visibilityRank = [
-                'location' => 0,
-                '25' => 1,
-                '50' => 2,
-                '75' => 3,
-                '100' => 4,
-            ];
-
-            $currentVisibility = $product->visibility ?? 'location';
-
-            $currentRank = $visibilityRank[$currentVisibility] ?? 0;
-
-            $newRank = $visibilityRank[$request->visibility];
-
-            $isExpired =
-                $product->visibility_expires_at &&
-                now()->greaterThanOrEqualTo(
-                    $product->visibility_expires_at
-                );
-
-            if ($newRank < $currentRank) {
-                return response()->json([
-                    'message' =>
-                        'You cannot select a lower visibility level than your current level.',
-                ], 422);
-            }
-
-            if (
-                $newRank === $currentRank &&
-                $currentRank > 0 &&
-                !$isExpired
-            ) {
-                return response()->json([
-                    'message' =>
-                        'Your product already has this visibility level. You can renew it after it expires.',
-                ], 422);
-            }
-
-            $totalBadges = $this->totalBadges();
-
-            if ($totalBadges < $requiredBadges) {
-                return response()->json([
-                    'message' =>
-                        "You need {$requiredBadges} badges to unlock this visibility.",
-
-                    'required_badges' =>
-                        $requiredBadges,
-
-                    'available_badges' =>
-                        $totalBadges,
-                ], 403);
-            }
-
-            DB::transaction(function () use (
-                $product,
-                $request,
-                $requiredBadges
-            ) {
-
-                UserBadge::create([
-                    'user_id' => auth()->id(),
-
-                    'badges' => -$requiredBadges,
-
-                    'source' => 'registration',
-                ]);
-
-                $product->update([
-        
-                    'visibility' =>
-                        $request->visibility,
-        
-                    'visibility_badges' =>
-                        $requiredBadges,
-        
-                    'visibility_unlocked' =>
-                        true,
-        
-                    'visibility_unlocked_at' =>
-                        now(),
-
-                    'visibility_started_at' =>
-                        now(),
-
-                    'visibility_expires_at' =>
-                        now()->addDays(30),
-                ]);
-            });
-        
-
-            $product->refresh();
-        
-            return response()->json([
-
-                'status' =>
-                    true,
-
-                'message' =>
-                    $isExpired
-                        ? 'Product visibility successfully renewed.'
-                        : 'Product visibility successfully upgraded.',
-
-                'product' =>
-                    $product,
-
-                'visibility' =>
-                    $product->visibility,
-
-                'badges_spent' =>
-                    $requiredBadges,
-
-                'remaining_badges' =>
-                    $this->totalBadges(),
-
-                'visibility_started_at' =>
-                    $product->visibility_started_at,
-
-                'visibility_expires_at' =>
-                    $product->visibility_expires_at,
-
-            ]);
-        }
 
 }

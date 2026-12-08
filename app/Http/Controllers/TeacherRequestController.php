@@ -16,164 +16,255 @@ use App\Mail\TeacherProposalRequestMail;
 use App\Models\Coursetitle;
 use App\Mail\StudentCancelledRequestMail;
 use App\Models\Notification;
+use App\Events\UserActivityUpdated;
+use Illuminate\Support\Facades\Log;
+
 
 class TeacherRequestController extends Controller
 {
-        public function send($proposalId)
-        {
-            $teacher = auth()->user();
+      
+public function send($proposalId)
+{
+    $teacher = auth()->user();
 
-            if ($teacher->role !== "admin") {
-                return response()->json([
-                    "message" => "Only teachers can send requests."
-                ], 403);
+    if ($teacher->role !== "admin") {
+        return response()->json([
+            "message" => "Only teachers can send requests."
+        ], 403);
+    }
+
+    $proposal = Proposal::with('student')->findOrFail($proposalId);
+
+    $teacherForm = TeacherForm::where(
+        'user_id',
+        $teacher->id
+    )->first();
+
+    if (!$teacherForm) {
+        return response()->json([
+            "message" => "Complete your teacher profile first."
+        ], 404);
+    }
+
+    $teacherName = trim(
+        $teacher->first_name . ' ' . $teacher->last_name
+    );
+
+    $existing = TeacherRequest::where('proposal_id', $proposal->id)
+        ->where('teacher_id', $teacher->id)
+        ->first();
+
+    if ($existing) {
+        if ($existing->status === 'pending') {
+            return response()->json([
+                "message" => "Request already pending."
+            ], 409);
+        }
+
+        if ($existing->status === 'accepted') {
+            return response()->json([
+                "message" => "Student has already accepted this request."
+            ], 409);
+        }
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 1. Deduct badges and save teacher request
+    |--------------------------------------------------------------------------
+    */
+
+    $result = DB::transaction(function () use (
+        $teacher,
+        $proposal,
+        $teacherForm,
+        $existing
+    ) {
+
+        // Lock badge records before calculating balance.
+        $badgeRecords = UserBadge::where('user_id', $teacher->id)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $balance = $badgeRecords->sum('badges');
+
+        if ($balance < 20) {
+            return [
+                'insufficient' => true,
+                'balance' => $balance,
+            ];
+        }
+
+        // Deduct 20 badges.
+        $remainingToDeduct = 20;
+
+        foreach ($badgeRecords as $badge) {
+
+            if ($remainingToDeduct <= 0) {
+                break;
             }
 
-            $badge = UserBadge::where('user_id', $teacher->id)->first();
-
-            if (!$badge) {
-                return response()->json([
-                    "message" => "Badge account not found."
-                ], 404);
+            if ($badge->badges <= 0) {
+                continue;
             }
 
-            if ($badge->badges < 20) {
-                return response()->json([
-                    "message" => "You need at least 20 badges to send a request.",
-                    "balance" => $badge->badges
-                ], 403);
-            }
-
-            $proposal = Proposal::with('student')->findOrFail($proposalId);
-
-            $teacherForm = TeacherForm::where(
-                'user_id',
-                $teacher->id
-            )->first();
-
-            if (!$teacherForm) {
-                return response()->json([
-                    "message" => "Complete your teacher profile first."
-                ], 404);
-            }
-
-            $teacherName = trim(
-                $teacher->first_name . ' ' . $teacher->last_name
+            $deduct = min(
+                $badge->badges,
+                $remainingToDeduct
             );
 
-            $existing = TeacherRequest::where(
-                'proposal_id',
-                $proposal->id
-            )
-            ->where(
-                'teacher_id',
-                $teacher->id
-            )
-            ->first();
+            $badge->decrement('badges', $deduct);
 
-            if ($existing) {
+            $remainingToDeduct -= $deduct;
+        }
 
-                if ($existing->status === 'pending') {
-                    return response()->json([
-                        "message" => "Request already pending."
-                    ], 409);
-                }
+        $newBalance = UserBadge::where(
+            'user_id',
+            $teacher->id
+        )->sum('badges');
 
-                if ($existing->status === 'accepted') {
-                    return response()->json([
-                        "message" => "Student has already accepted this request."
-                    ], 409);
-                }
+        // Resend an existing request or create a new one.
+        if ($existing) {
 
-                DB::transaction(function () use (
-                    $badge,
-                    $existing,
-                    $proposal,
-                    $teacherName,
-                    $teacher
-                ) {
+            $existing->update([
+                'status' => 'pending',
+                'teacher_deleted' => false,
+                'is_read' => false,
+            ]);
 
-                    $badge->decrement('badges', 20);
+            $teacherRequest = $existing->fresh();
 
-                    $existing->update([
-                        'status' => 'pending',
-                        'teacher_deleted' => false,
-                    ]);
+        } else {
 
-                    Mail::to($proposal->student->email)
-                        ->send(
-                            new TeacherProposalRequestMail($existing)
-                        );
-
-                    Notification::create([
-                        'user_id' => $proposal->student_id,
-                        'type' => 'teacher_proposal',
-                        'data' => json_encode([
-                            'request_id' => $existing->id,
-                            'proposal_id' => $proposal->id,
-                            'teacher_id' => $teacher->id,
-                            'teacher_name' => $teacherName,
-                        ]),
-                        'redirect_url' => '/teacher-requests',
-                        'read' => false,
-                    ]);
-                });
-
-                return response()->json([
-                    'message' => 'Request sent again.',
-                    'balance' => $badge->fresh()->badges,
-                    'request' => $existing->fresh()
-                ]);
-            }
-
-            $request = DB::transaction(function () use (
-                $badge,
-                $proposal,
-                $teacher,
-                $teacherForm,
-                $teacherName
-            ) {
-
-                $badge->decrement('badges', 20);
-
-                $request = TeacherRequest::create([
-                    'proposal_id' => $proposal->id,
-                    'student_id' => $proposal->student_id,
-                    'teacher_id' => $teacher->id,
-                    'teacher_form_id' => $teacherForm->id,
-                    'status' => 'pending',
-                    'is_read' => false,
-                ]);
-
-                Mail::to($proposal->student->email)
-                    ->send(
-                        new TeacherProposalRequestMail($request)
-                    );
-
-                Notification::create([
-                    'user_id' => $proposal->student_id,
-                    'type' => 'teacher_proposal',
-                    'data' => json_encode([
-                        'request_id' => $request->id,
-                        'proposal_id' => $proposal->id,
-                        'teacher_id' => $teacher->id,
-                        'teacher_name' => $teacherName,
-                    ]),
-                    'redirect_url' => '/student/dashboard',
-                    'read' => false,
-                ]);
-
-                return $request;
-            });
-
-            return response()->json([
-                'message' => 'Request sent successfully.',
-                'balance' => $badge->fresh()->badges,
-                'request' => $request
+            $teacherRequest = TeacherRequest::create([
+                'proposal_id' => $proposal->id,
+                'student_id' => $proposal->student_id,
+                'teacher_id' => $teacher->id,
+                'teacher_form_id' => $teacherForm->id,
+                'status' => 'pending',
+                'is_read' => false,
             ]);
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Create student notification
+        |--------------------------------------------------------------------------
+        */
 
+        $notificationData = [
+            'request_id' => $teacherRequest->id,
+            'proposal_id' => $proposal->id,
+            'teacher_id' => $teacher->id,
+            'teacher_name' => trim(
+                $teacher->first_name . ' ' . $teacher->last_name
+            ),
+        ];
+
+        $notification = Notification::create([
+            'user_id' => $proposal->student_id,
+            'type' => 'teacher_proposal',
+            'data' => json_encode($notificationData),
+            'redirect_url' => '/student/dashboard',
+            'read' => false,
+        ]);
+
+        return [
+            'insufficient' => false,
+            'balance' => $newBalance,
+            'request' => $teacherRequest,
+            'notification_id' => $notification->id,
+            'notification_data' => $notificationData,
+        ];
+    });
+
+    /*
+    |--------------------------------------------------------------------------
+    | 3. Check badge balance
+    |--------------------------------------------------------------------------
+    */
+
+    if ($result['insufficient']) {
+        return response()->json([
+            "message" => "You need at least 20 badges to send a request.",
+            "balance" => $result['balance'],
+        ], 403);
+    }
+
+    /*
+|--------------------------------------------------------------------------
+| 4. Broadcast to the student immediately through Reverb
+|--------------------------------------------------------------------------
+*/
+
+try {
+    Log::info('TEACHER PROPOSAL: Preparing broadcast', [
+        'teacher_id' => $teacher->id,
+        'student_id' => $proposal->student_id,
+        'request_id' => $result['request']->id,
+    ]);
+
+    broadcast(new UserActivityUpdated(
+        recipientId: (int) $proposal->student_id,
+        type: 'teacher_proposal_request',
+        entityId: (int) $result['request']->id,
+        data: [
+            'request_id' => (int) $result['request']->id,
+            'proposal_id' => (int) $proposal->id,
+            'teacher_id' => (int) $teacher->id,
+            'teacher_name' => $teacherName,
+            'student_id' => (int) $proposal->student_id,
+            'status' => 'pending',
+            'notification_id' => (int) $result['notification_id'],
+        ]
+    ));
+
+    Log::info('TEACHER PROPOSAL: Broadcast dispatched', [
+        'student_id' => $proposal->student_id,
+        'request_id' => $result['request']->id,
+    ]);
+
+} catch (\Throwable $e) {
+    Log::error('TEACHER PROPOSAL: Broadcast failed', [
+        'error' => $e->getMessage(),
+        'student_id' => $proposal->student_id,
+        'request_id' => $result['request']->id,
+    ]);
+}
+    /*
+    |--------------------------------------------------------------------------
+    | 5. Send email to student
+    |--------------------------------------------------------------------------
+    */
+
+    if ($proposal->student?->email) {
+        Mail::to($proposal->student->email)
+            ->send(
+                new TeacherProposalRequestMail(
+                    $result['request']
+                )
+            );
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 6. Return response
+    |--------------------------------------------------------------------------
+    */
+
+    return response()->json([
+        "success" => true,
+
+        "message" => $existing
+            ? "Request sent again."
+            : "Request sent successfully.",
+
+        "balance" => $result['balance'],
+
+        "request" => $result['request'],
+    ]);
+}
 
     private function deleteExpiredProposals()
         {

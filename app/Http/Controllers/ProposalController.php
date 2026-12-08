@@ -2,20 +2,21 @@
 
 namespace App\Http\Controllers;
 use App\Models\Proposal;    
+use App\Models\User;    
 use Illuminate\Http\Request;
 use Carbon\Carbon;
+use App\Events\UserActivityUpdated;
+use Illuminate\Support\Facades\DB;
+
 
 class ProposalController extends Controller
 {
-    public function store(Request $request)
+   
+
+
+public function store(Request $request)
 {
     $user = auth()->user();
-
-    if ($user->role !== 'student') {
-        return response()->json([
-            'message' => 'Only students can create proposals.'
-        ], 403);
-    }
 
     $validated = $request->validate([
         'title' => 'required|string|max:255',
@@ -33,39 +34,77 @@ class ProposalController extends Controller
         'expires_in' => 'required|in:20_minutes,7_days,14_days,30_days,60_days',
     ]);
 
-            switch ($request->expires_in) {
+    /*
+    |--------------------------------------------------------------------------
+    | 1. Calculate expiration
+    |--------------------------------------------------------------------------
+    */
 
-            case '20_minutes':
-                $expiresAt = now()->addMinutes(20);
-                break;
+    $expiresAt = match ($validated['expires_in']) {
+        '20_minutes' => now()->addMinutes(20),
+        '7_days' => now()->addDays(7),
+        '14_days' => now()->addDays(14),
+        '30_days' => now()->addDays(30),
+        '60_days' => now()->addDays(60),
+    };
 
-            case '7_days':
-                $expiresAt = now()->addDays(7);
-                break;
+    
 
-            case '14_days':
-                $expiresAt = now()->addDays(14);
-                break;
+    $proposal = DB::transaction(function () use (
+        $validated,
+        $user,
+        $expiresAt
+    ) {
 
-            case '30_days':
-                $expiresAt = now()->addDays(30);
-                break;
-
-            case '60_days':
-            $expiresAt = now()->addDays(60);
-            break;
-        }
-
-        $validated['student_id'] = auth()->id();
+        $validated['student_id'] = $user->id;
         $validated['expires_at'] = $expiresAt;
-        //  'is_read' => false,
+
         $proposal = Proposal::create($validated);
-        
-            return response()->json([
-            'message' => 'Proposal created successfully.',
-            'proposal' => $proposal,
-        ], 201);
+
+       
+
+        $recipientIds = User::query()
+            ->where('id', '!=', $user->id)
+            ->pluck('id');
+
+        foreach ($recipientIds as $recipientId) {
+
+            DB::afterCommit(function () use (
+                $recipientId,
+                $proposal,
+                $user
+            ) {
+
+                broadcast(new UserActivityUpdated(
+                    recipientId: (int) $recipientId,
+                    type: 'proposal_created',
+                    entityId: (int) $proposal->id,
+                    data: [
+                        'proposal_id' => (int) $proposal->id,
+                        'student_id' => (int) $user->id,
+                        'title' => $proposal->title,
+                    ]
+                ));
+
+                
+            });
         }
+
+        return $proposal;
+    });
+
+    /*
+    |--------------------------------------------------------------------------
+    | 5. Return response
+    |--------------------------------------------------------------------------
+    */
+
+    return response()->json([
+        'success' => true,
+        'message' => 'Proposal created successfully.',
+        'proposal' => $proposal,
+    ], 201);
+}
 
 
 
