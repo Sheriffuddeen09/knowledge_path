@@ -12,6 +12,8 @@ use App\Models\Chat;
 use App\Models\User;
 use App\Models\HiddenUser;
 use Carbon\Carbon;
+use App\Events\UserActivityUpdated;
+use Illuminate\Support\Facades\DB;
 
 
 
@@ -67,16 +69,23 @@ public function studentsToAdd(Request $request)
 }
 
 
+
+
 public function sendRequest(Request $request)
 {
-    $user = $request->user();
-    $studentId = $request->student_id;
+    $validated = $request->validate([
+        'student_id' => 'required|integer|exists:users,id',
+    ]);
 
-    if ($user->id == $studentId) {
+    $user = $request->user();
+    $studentId = $validated['student_id'];
+
+    if ((int) $user->id === (int) $studentId) {
         return response()->json([
             'message' => 'You cannot add yourself'
         ], 422);
     }
+
     $existing = StudentFriendRequest::where(function ($q) use ($user, $studentId) {
         $q->where('user_id', $user->id)
           ->where('student_id', $studentId);
@@ -84,27 +93,50 @@ public function sendRequest(Request $request)
         $q->where('user_id', $studentId)
           ->where('student_id', $user->id);
     })->first();
+
     if ($existing && $existing->status === 'pending') {
         return response()->json([
             'message' => 'Request already pending'
         ], 409);
     }
+
     if ($existing && $existing->status === 'declined') {
         $existing->delete();
     }
+
     $requestModel = StudentFriendRequest::create([
-        'user_id' => $user->id,       // sender
-        'student_id' => $studentId,   // receiver
+        'user_id' => $user->id,
+        'student_id' => $studentId,
         'status' => 'pending',
         'hidden_for_requester' => false,
         'hidden_for_requested' => false,
     ]);
+
+    // Send email to the receiving student.
     if ($requestModel->student) {
         Mail::to($requestModel->student->email)
             ->send(new StudentFriendRequested($requestModel));
     }
 
+    // Notify the receiving student through Reverb.
+    DB::afterCommit(function () use ($requestModel, $user, $studentId) {
+    broadcast(new UserActivityUpdated(
+        recipientId: (int) $studentId,
+        type: 'student_friend_request',
+        entityId: (int) $requestModel->id,
+        data: [
+            'request_type' => 'student',
+            'request_id' => $requestModel->id,
+            'sender_id' => $user->id,
+            'sender_name' => trim(
+                $user->first_name . ' ' . $user->last_name
+            ),
+            'status' => 'pending',
+        ]
+    ));
+});
     return response()->json([
+        'success' => true,
         'message' => 'Request sent',
         'request' => $requestModel
     ]);

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
-    <title>New Live Class Request</title>
+    <title>Friend Request</title>
 </head>
 <body>
 
@@ -11,6 +11,6 @@
 .
     </p>
     <p>Please Review and Respond to the request.</p>
-    <p>Thank you,<br>Islam Path Of Knowledge</p>
+    <p>Thank you,<br>An-Nuvia</p>
 </body>
 </html>

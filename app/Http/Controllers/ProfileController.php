@@ -8,49 +8,54 @@ use Illuminate\Support\Facades\Hash;
 
 class ProfileController extends Controller
 {
-    /**
-     * View profile
-     */
     public function show(Request $request, $id = null)
 {
     $authUser = $request->user();
-    $user = $id ? User::findOrFail($id) : $authUser;
+    $user = User::findOrFail($id ?? $authUser->id);
+
+    $followingCount = $user->following()->count();
+    $followersCount = $user->followers()->count();
+    $friendsCount = $user->allFriendIds()->count();
 
     if ($authUser && $authUser->id === $user->id) {
         return response()->json([
             ...$user->toArray(),
+            'following_count' => $followingCount,
+            'followers_count' => $followersCount,
+            'friends_count' => $friendsCount,
             'visibility' => $user->visibility ?? [
                 'email' => true,
                 'phone' => true,
                 'dob' => true,
                 'location' => true,
                 'gender' => true,
-            ]
+            ],
         ]);
     }
 
     $visibility = $user->visibility ?? [];
 
     return response()->json([
-    'id'           => $user->id,
-    'first_name'   => $user->first_name,
-    'last_name'    => $user->last_name,
-    'role'         => $user->role,
-    'admin_choice' => $user->admin_choice,
+        'id' => $user->id,
+        'first_name' => $user->first_name,
+        'last_name' => $user->last_name,
+        'role' => $user->role,
+        'admin_choice' => $user->admin_choice,
 
-    'email'        => ($visibility['email'] ?? false) ? $user->email : null,
-    'phone'        => ($visibility['phone'] ?? false) ? $user->phone : null,
-    'gender'       => ($visibility['gender'] ?? false) ? $user->gender : null,
-    'dob'          => ($visibility['dob'] ?? false) ? $user->dob : null,
-    'location'     => ($visibility['location'] ?? false) ? $user->location : null,
+        'following_count' => $followingCount,
+        'followers_count' => $followersCount,
+        'friends_count' => $friendsCount,
 
-    'visibility'   => $visibility,
-]);
+        'email' => ($visibility['email'] ?? false) ? $user->email : null,
+        'phone' => ($visibility['phone'] ?? false) ? $user->phone : null,
+        'gender' => ($visibility['gender'] ?? false) ? $user->gender : null,
+        'dob' => ($visibility['dob'] ?? false) ? $user->dob : null,
+        'location' => ($visibility['location'] ?? false) ? $user->location : null,
+
+        'visibility' => $visibility,
+    ]);
 }
 
-    /**
-     * Update own profile ONLY
-     */
     public function update(Request $request)
     {
         $user = $request->user();

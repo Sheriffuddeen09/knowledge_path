@@ -12,7 +12,8 @@ use App\Mail\AdminFriendDeclined;
 use App\Models\Chat;
 use App\Models\User;
 use Carbon\Carbon;
-
+use App\Events\UserActivityUpdated;
+use Illuminate\Support\Facades\DB;
 
 class AdminFriendController extends Controller
 
@@ -51,16 +52,25 @@ public function adminsToAdd(Request $request)
 }
 
 
+
+
 public function sendRequest(Request $request)
 {
     $user = $request->user();
     $adminId = $request->admin_id;
+
+    if (!$adminId) {
+        return response()->json([
+            'message' => 'Admin ID is required'
+        ], 422);
+    }
 
     if ($user->id == $adminId) {
         return response()->json([
             'message' => 'You cannot add yourself'
         ], 422);
     }
+
     $existing = AdminFriendRequest::where(function ($q) use ($user, $adminId) {
         $q->where('user_id', $user->id)
           ->where('admin_id', $adminId);
@@ -68,27 +78,50 @@ public function sendRequest(Request $request)
         $q->where('user_id', $adminId)
           ->where('admin_id', $user->id);
     })->first();
+
     if ($existing && $existing->status === 'pending') {
         return response()->json([
             'message' => 'Request already pending'
         ], 409);
     }
+
     if ($existing && $existing->status === 'declined') {
         $existing->delete();
     }
+
     $requestModel = AdminFriendRequest::create([
-        'user_id' => $user->id,       // sender
-        'admin_id' => $adminId,   // receiver
+        'user_id' => $user->id,
+        'admin_id' => $adminId,
         'status' => 'pending',
         'hidden_for_requester' => false,
         'hidden_for_requested' => false,
     ]);
+
+    // Send email notification
     if ($requestModel->admin) {
         Mail::to($requestModel->admin->email)
             ->send(new AdminFriendRequested($requestModel));
     }
 
+    // REAL-TIME NOTIFICATION TO ADMIN
+    DB::afterCommit(function () use ($requestModel, $user, $adminId) {
+    broadcast(new UserActivityUpdated(
+        recipientId: (int) $adminId,
+        type: 'admin_friend_request',
+        entityId: (int) $requestModel->id,
+        data: [
+            'request_type' => 'admin',
+            'sender_id' => $user->id,
+            'sender_name' => trim(
+                $user->first_name . ' ' . $user->last_name
+            ),
+            'request_id' => $requestModel->id,
+            'status' => 'pending',
+        ]
+    ));
+});
     return response()->json([
+        'success' => true,
         'message' => 'Request sent',
         'request' => $requestModel
     ]);

@@ -206,6 +206,7 @@ public function submit(Request $request, Assignment $assignment)
     ]);
 }
 
+// saveProgress
 
 private function gradeResult(float $percentage): array
 {
@@ -409,43 +410,41 @@ public function library()
 public function saveProgress(Request $request)
 {
     $request->validate([
-        'assignment_id' => 'required|exists:assignments,id',
+        'assignment_id' => 'required|integer|exists:assignments,id',
         'answers' => 'nullable|array',
         'current_index' => 'required|integer|min:0',
-        'remaining_seconds' => 'required|integer|min:0',
     ]);
 
     $studentId = auth()->id();
 
-    $submission = AssignmentSubmission::where([
-        'assignment_id' => $request->assignment_id,
-        'student_id' => $studentId,
-    ])->first();
+    $submission = AssignmentSubmission::where(
+        'assignment_id',
+        $request->assignment_id
+    )
+    ->where('student_id', $studentId)
+    ->first();
 
-    // ❌ No submission → cannot save
     if (!$submission) {
         return response()->json([
             'error' => 'Assignment not started',
         ], 403);
     }
 
-    // ❌ Already submitted → lock
     if ($submission->submitted_at) {
         return response()->json([
             'error' => 'Assignment already submitted',
         ], 403);
     }
 
-    // ✅ Save progress
     $submission->update([
         'answers' => $request->answers,
         'current_index' => $request->current_index,
-        'remaining_seconds' => $request->remaining_seconds,
         'last_saved_at' => now(),
     ]);
 
     return response()->json([
         'status' => 'saved',
+        'assignment_id' => $submission->assignment_id,
     ]);
 }
 

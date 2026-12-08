@@ -11,6 +11,6 @@
 
     <p>You can now Start Messaging Each Other.</p>
 
-    <p>Thank you,<br>Islam Path Of Knowledge</p>
+    <p>Thank you,<br>An-Nuvia</p>
 </body>
 </html>

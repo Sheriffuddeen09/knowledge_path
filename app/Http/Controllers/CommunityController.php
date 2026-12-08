@@ -27,33 +27,33 @@ class CommunityController extends Controller
 {
 // store
 
-     public function messages($id)
+    
+public function messages($id)
 {
-   $community = Community::findOrFail($id);
+    $community = Community::findOrFail($id);
 
+    /*
+    |--------------------------------------------------------------------------
+    | Automatically expire pinned messages
+    |--------------------------------------------------------------------------
+    */
 
-     CommunityMessage::where(
-        'community_id',
-        $community->id
-    )
-    ->where(
-        'is_pinned',
-        true
-    )
-    ->whereNotNull(
-        'pin_expires_at'
-    )
-    ->where(
-        'pin_expires_at',
-        '<=',
-        now()
-    )
-    ->update([
-        'is_pinned' => false,
-        'pin_expires_at' => null,
-    ]);
+    CommunityMessage::where('community_id', $community->id)
+        ->where('is_pinned', true)
+        ->whereNotNull('pin_expires_at')
+        ->where('pin_expires_at', '<=', now())
+        ->update([
+            'is_pinned' => false,
+            'pin_expires_at' => null,
+        ]);
 
-     $community->load([
+    /*
+    |--------------------------------------------------------------------------
+    | Load community messages and relationships
+    |--------------------------------------------------------------------------
+    */
+
+    $community->load([
         'messages.sender',
         'messages.repliedMessage.sender',
         'messages.approvals',
@@ -64,151 +64,184 @@ class CommunityController extends Controller
         'messages.poll.options.voteUsers',
     ]);
 
-    $lastReadId = DB::table(
-        'community_members'
-    )
-    ->where(
-        'community_id',
-        $id
-    )
-    ->where(
-        'user_id',
-        auth()->id()
-    )
-    ->value(
-        'last_read_message_id'
-    );
+    /*
+    |--------------------------------------------------------------------------
+    | Get last read message ID
+    |--------------------------------------------------------------------------
+    */
+
+    $lastReadId = DB::table('community_members')
+        ->where('community_id', $id)
+        ->where('user_id', auth()->id())
+        ->value('last_read_message_id');
 
     $firstUnreadMessageId = null;
 
-    $messages = $community
-    ->messages
-    ->sortBy('id')
-    ->map(function ($msg)
-    use (
-        &$firstUnreadMessageId,
-        $lastReadId
-    ) {
+    /*
+    |--------------------------------------------------------------------------
+    | Process messages
+    |--------------------------------------------------------------------------
+    */
 
-        // Unread logic
-        if (
-            $lastReadId &&
-            !$firstUnreadMessageId &&
-            $msg->id > $lastReadId
+    $messages = $community->messages
+        ->sortBy('id')
+        ->map(function ($msg) use (
+            &$firstUnreadMessageId,
+            $lastReadId
         ) {
-            $firstUnreadMessageId = $msg->id;
-        }
 
-        // File
-        if ($msg->file) {
+            // Unread logic
+            if (
+                $lastReadId &&
+                !$firstUnreadMessageId &&
+                $msg->id > $lastReadId
+            ) {
+                $firstUnreadMessageId = $msg->id;
+            }
 
-            $msg->files = [[
-                'file_url' => asset(
-                    'storage/' . $msg->file
-                ),
-                'file_name' => basename(
-                    $msg->file
-                ),
-                'type' => $msg->type,
-            ]];
+            /*
+            |--------------------------------------------------------------------------
+            | File URL - Cloudflare R2 + public fallback
+            |--------------------------------------------------------------------------
+            */
 
-        } else {
+            if ($msg->file) {
 
-            $msg->files = [];
+                $fileUrl = null;
 
-        }
+                // Check R2 first
+                if (
+                    Storage::disk('r2')->exists($msg->file)
+                ) {
+                    $fileUrl = Storage::disk('r2')->url(
+                        $msg->file
+                    );
+                }
 
-        // Reply
-        if ($msg->repliedMessage) {
+                // Fall back to public storage
+                elseif (
+                    Storage::disk('public')->exists($msg->file)
+                ) {
+                    $fileUrl = Storage::disk('public')->url(
+                        $msg->file
+                    );
+                }
 
-            $msg->replied_message = [
+                $msg->files = [[
+                    'file_url' => $fileUrl,
+                    'file_name' => basename($msg->file),
+                    'type' => $msg->type,
+                ]];
 
-                'id' => $msg->repliedMessage->id,
+            } else {
 
-                'message' => $msg->repliedMessage->message,
+                $msg->files = [];
 
-                'sender' => $msg->repliedMessage->sender,
+            }
 
-            ];
+            /*
+            |--------------------------------------------------------------------------
+            | Reply information
+            |--------------------------------------------------------------------------
+            */
 
-        }
+            if ($msg->repliedMessage) {
 
-        if (
-    $msg->type === 'poll' &&
-    $msg->poll
-) {
+                $msg->replied_message = [
+                    'id' => $msg->repliedMessage->id,
 
-    $totalVotes = $msg->poll
-        ->options
-        ->sum('votes');
+                    'message' => $msg->repliedMessage->message,
 
-    $poll = [
+                    'sender' => $msg->repliedMessage->sender,
+                ];
 
-        'id' => $msg->poll->id,
+            }
 
-        'question' => $msg->poll->question,
+            /*
+            |--------------------------------------------------------------------------
+            | Poll information
+            |--------------------------------------------------------------------------
+            */
 
-        'multiple_choice' => $msg->poll->multiple_choice,
+            if (
+                $msg->type === 'poll' &&
+                $msg->poll
+            ) {
 
-        'expires_at' => $msg->poll->expires_at,
+                $totalVotes = $msg->poll
+                    ->options
+                    ->sum('votes');
 
-        'total_votes' => $totalVotes,
+                $poll = [
 
-        'options' => $msg->poll
-            ->options
-            ->map(function ($option) use ($totalVotes) {
+                    'id' => $msg->poll->id,
 
-                return [
+                    'question' => $msg->poll->question,
 
-                    'id' => $option->id,
+                    'multiple_choice' => $msg->poll->multiple_choice,
 
-                    'option' => $option->option,
+                    'expires_at' => $msg->poll->expires_at,
 
-                    'votes' => $option->votes,
+                    'total_votes' => $totalVotes,
 
-                    'user_voted' => $option
-                        ->voteUsers
-                        ->contains(
-                            'user_id',
-                            auth()->id()
-                        ),
+                    'options' => $msg->poll
+                        ->options
+                        ->map(function ($option) use ($totalVotes) {
 
-                    'percentage' => $totalVotes > 0
-                        ? round(
-                            ($option->votes / $totalVotes) * 100
-                        )
-                        : 0,
+                            return [
+
+                                'id' => $option->id,
+
+                                'option' => $option->option,
+
+                                'votes' => $option->votes,
+
+                                'user_voted' => $option
+                                    ->voteUsers
+                                    ->contains(
+                                        'user_id',
+                                        auth()->id()
+                                    ),
+
+                                'percentage' => $totalVotes > 0
+                                    ? round(
+                                        ($option->votes / $totalVotes) * 100
+                                    )
+                                    : 0,
+
+                            ];
+
+                        })
+                        ->values(),
 
                 ];
 
-            })
-            ->values(),
+                $msg->setRelation(
+                    'poll',
+                    collect($poll)
+                );
 
-            ];
+            }
 
-            $msg->setRelation(
-                'poll',
-                collect($poll)
-            );
+            /*
+            |--------------------------------------------------------------------------
+            | Approval count
+            |--------------------------------------------------------------------------
+            */
 
-        }
+            $msg->approval_count = $msg->approvals->count();
 
-        $msg->approval_count =
-            $msg->approvals->count();
+            return $msg;
 
-        return $msg;
+        })
+        ->values();
 
-    })
-    ->values();
-
-
-        return response()->json([
-        'messages' =>
-            $messages,
-        'first_unread_message_id' =>
-            $firstUnreadMessageId,
+    return response()->json([
+        'messages' => $messages,
+        'first_unread_message_id' => $firstUnreadMessageId,
     ]);
 }
+
 
 
 public function index()
@@ -217,50 +250,87 @@ public function index()
 
     $communities = Community::with([
         'members' => function ($query) {
-            $query->wherePivot('membership_status', 'approved');
+            $query->wherePivot(
+                'membership_status',
+                'approved'
+            );
         },
+
         'lastMessage.sender'
     ])
+
     ->whereHas('members', function ($q) use ($userId) {
-    $q->where('community_members.user_id', $userId)
-      ->where('community_members.membership_status', 'approved')
-      ->whereNull('community_members.hidden_until')
-      ->where('community_members.hidden_for_admin', 0);
+
+        $q->where(
+            'community_members.user_id',
+            $userId
+        )
+        ->where(
+            'community_members.membership_status',
+            'approved'
+        )
+        ->whereNull(
+            'community_members.hidden_until'
+        )
+        ->where(
+            'community_members.hidden_for_admin',
+            0
+        );
+
     })
+
     ->orderByDesc('last_activity_at')
+
     ->get()
+
     ->map(function ($community) use ($userId) {
 
-        $member = $community->members->firstWhere('id', $userId);
+        $member = $community->members->firstWhere(
+            'id',
+            $userId
+        );
 
-        $community->my_role = $member?->pivot?->role;
-        $community->membership_status = $member?->pivot?->membership_status;
+        $community->my_role =
+            $member?->pivot?->role;
 
-        $lastReadMessageId = $member?->pivot?->last_read_message_id ?? 0;
+        $community->membership_status =
+            $member?->pivot?->membership_status;
 
-        // ✅ ADD THIS
-        $community->members_count = DB::table('community_members')
+        $lastReadMessageId =
+            $member?->pivot?->last_read_message_id ?? 0;
+
+        // Approved members count
+        $community->members_count = DB::table(
+            'community_members'
+        )
             ->where('community_id', $community->id)
             ->where('membership_status', 'approved')
             ->count();
 
+        // Deleted channel message
         $community->deleted_message = $community->is_deleted
             ? 'This channel has been deleted by the administrator.'
             : null;
 
-        $community->unread_count = CommunityMessage::where('community_id', $community->id)
+        // Unread messages count
+        $community->unread_count = CommunityMessage::where(
+            'community_id',
+            $community->id
+        )
             ->where('id', '>', $lastReadMessageId)
             ->where('sender_id', '!=', $userId)
             ->count();
 
         return $community;
-        });
+
+    });
 
     return response()->json([
         'communities' => $communities,
     ]);
 }
 
+// download
 
 public function markAsRead($communityId)
 {
@@ -291,6 +361,7 @@ public function markAsRead($communityId)
 }
 
 
+
 public function create(Request $request)
 {
     $request->validate([
@@ -304,9 +375,10 @@ public function create(Request $request)
 
     $imagePath = null;
 
+    // Upload community image to Cloudflare R2
     if ($request->hasFile('community_image')) {
         $imagePath = $request->file('community_image')
-            ->store('community_images', 'public');
+            ->store('community_images', 'r2');
     }
 
     $community = Community::create([
@@ -319,7 +391,7 @@ public function create(Request $request)
         'last_activity_at' => now(),
     ]);
 
-    // ✅ OWNER
+    // Add owner
     $community->members()->attach(auth()->id(), [
         'role' => 'owner',
         'can_message' => true,
@@ -327,27 +399,28 @@ public function create(Request $request)
         'joined_at' => now(),
     ]);
 
-    // ✅ ADD USERS
+    // Add selected users
     if ($request->users) {
         foreach ($request->users as $userId) {
-
             if ($userId != auth()->id()) {
-                $community->members()->attach($userId, [
-                    'role' => 'member',
-                    'can_message' => true,
-                    'muted' => false,
-                    'joined_at' => now(),
+                $community->members()->syncWithoutDetaching([
+                    $userId => [
+                        'role' => 'member',
+                        'can_message' => true,
+                        'muted' => false,
+                        'joined_at' => now(),
+                    ],
                 ]);
             }
         }
     }
 
-
     return response()->json([
         'message' => 'Community created',
-        'community' => $community->load('members')
+        'community' => $community->load('members'),
     ]);
 }
+
 
 
 public function sendCommunityMessage(Request $request)
@@ -362,41 +435,66 @@ public function sendCommunityMessage(Request $request)
         'replied_to' => 'nullable|exists:community_messages,id',
         'response_mode' => 'nullable|boolean',
     ]);
+
     $community = Community::findOrFail(
         $request->community_id
     );
+
+    $userId = auth()->id();
+
     $member = CommunityMember::where([
         'community_id' => $community->id,
-        'user_id' => auth()->id(),
+        'user_id' => $userId,
     ])->first();
+
     if (!$member) {
         return response()->json([
-            'message' => 'Not a member'
+            'message' => 'Not a member',
         ], 403);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Helper: Delete R2 or legacy public files
+    |--------------------------------------------------------------------------
+    */
+
+    $deleteStoredFile = function ($path) {
+        if (!$path) {
+            return;
+        }
+
+        if (Storage::disk('r2')->exists($path)) {
+            Storage::disk('r2')->delete($path);
+        } elseif (Storage::disk('public')->exists($path)) {
+            Storage::disk('public')->delete($path);
+        }
+    };
+
+    /*
+    |--------------------------------------------------------------------------
+    | DELETE MESSAGE
+    |--------------------------------------------------------------------------
+    */
+
     if ($request->action === 'delete') {
-        $message = CommunityMessage::findOrFail(
-            $request->message_id
-        );
-        if (
-            $message->sender_id !== auth()->id()
-        ) {
+
+        $message = CommunityMessage::where(
+            'community_id',
+            $community->id
+        )->findOrFail($request->message_id);
+
+        if ($message->sender_id != $userId) {
             return response()->json([
-                'message' => 'Unauthorized'
+                'message' => 'Unauthorized',
             ], 403);
         }
-        if (
-            $message->file &&
-            Storage::disk('public')->exists(
-                $message->file
-            )
-        ) {
-            Storage::disk('public')->delete(
-                $message->file
-            );
-        }
+
+        $deleteStoredFile($message->file);
+
         $message->deleted_at = now();
         $message->save();
+
         return response()->json([
             'success' => true,
             'action' => 'delete',
@@ -404,235 +502,239 @@ public function sendCommunityMessage(Request $request)
             'deleted_at' => $message->deleted_at,
         ]);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | CLEAR MESSAGE
+    |--------------------------------------------------------------------------
+    */
+
     if ($request->action === 'clear') {
-        $message = CommunityMessage::findOrFail(
-            $request->message_id
-        );
-        if (
-            $message->sender_id !== auth()->id()
-        ) {
+
+        $message = CommunityMessage::where(
+            'community_id',
+            $community->id
+        )->findOrFail($request->message_id);
+
+        if ($message->sender_id != $userId) {
             return response()->json([
-                'message' => 'Unauthorized'
+                'message' => 'Unauthorized',
             ], 403);
         }
-        if (
-            $message->file &&
-            Storage::disk('public')->exists(
-                $message->file
-            )
-        ) {
-            Storage::disk('public')->delete(
-                $message->file
-            );
-        }
+
+        $deleteStoredFile($message->file);
+
         $message->update([
             'message' => null,
             'file' => null,
             'type' => 'text',
         ]);
+
         return response()->json([
             'success' => true,
             'action' => 'clear',
             'message' => $message,
         ]);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | EDIT MESSAGE
+    |--------------------------------------------------------------------------
+    */
+
     if ($request->action === 'edit') {
-        $message = CommunityMessage::findOrFail(
-            $request->message_id
-        );
-        if (
-            $message->sender_id !== auth()->id()
-        ) {
+
+        $request->validate([
+            'message' => 'required|string',
+        ]);
+
+        $message = CommunityMessage::where(
+            'community_id',
+            $community->id
+        )->findOrFail($request->message_id);
+
+        if ($message->sender_id != $userId) {
             return response()->json([
-                'message' => 'Unauthorized'
+                'message' => 'Unauthorized',
             ], 403);
         }
+
         $message->update([
             'message' => $request->message,
             'edited' => true,
         ]);
+
         $message->load([
             'sender',
             'community',
-            'repliedMessage.sender'
+            'repliedMessage.sender',
         ]);
+
         return response()->json([
             'success' => true,
             'action' => 'edit',
             'message' => $message,
         ]);
     }
-    if (
-        $community->only_admin_can_message &&
-        !in_array($member->role, [
-            'owner',
-            'admin'
-        ])
-    ) {
+
+    /*
+    |--------------------------------------------------------------------------
+    | CHECK COMMUNITY PERMISSIONS
+    |--------------------------------------------------------------------------
+    */
+
+    if ($community->is_deleted) {
         return response()->json([
-            'message' =>
-                'Only admins can send messages'
+            'message' => 'This channel has been deleted.',
         ], 403);
     }
 
-    if ($community->is_deleted) {
-    return response()->json([
-        'message' =>
-            'This channel has been deleted.',
-    ], 403);
+    if (
+        $community->only_admin_can_message &&
+        !in_array($member->role, ['owner', 'admin'])
+    ) {
+        return response()->json([
+            'message' => 'Only admins can send messages',
+        ], 403);
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | DISAPPEARING MESSAGE
+    |--------------------------------------------------------------------------
+    */
+
     $mode = $community->disappearing_mode;
+
     $expiresAt = match ($mode) {
         '24h' => now()->addHours(24),
         '7d' => now()->addDays(7),
         '90d' => now()->addDays(90),
         default => null,
     };
-    $generateFileName = function ($file) {
+
+    /*
+    |--------------------------------------------------------------------------
+    | MESSAGE DATA
+    |--------------------------------------------------------------------------
+    */
+
+    $data = [
+        'community_id' => $community->id,
+        'sender_id' => $userId,
+        'type' => $request->type ?? 'text',
+        'message' => $request->message,
+        'replied_to' => $request->replied_to,
+        'expires_at' => $expiresAt,
+        'response_mode' => $request->boolean('response_mode'),
+    ];
+
+    /*
+    |--------------------------------------------------------------------------
+    | UPLOAD MESSAGE FILE TO CLOUDFLARE R2
+    |--------------------------------------------------------------------------
+    */
+
+    if ($request->hasFile('file')) {
+
+        $file = $request->file('file');
+
         $original = pathinfo(
             $file->getClientOriginalName(),
             PATHINFO_FILENAME
         );
-        $extension =
-            $file->getClientOriginalExtension();
+
         $clean = preg_replace(
             '/[^A-Za-z0-9_\-]/',
             '_',
             $original
         );
-        return $clean .
-            '_' .
-            time() .
-            '.' .
-            $extension;
-    };
-    $data = [
-        'community_id' => $community->id,
-        'sender_id' => auth()->id(),
-        'type' => $request->type ?? 'text',
-        'message' => $request->message,
-        'replied_to' => $request->replied_to,
-        'expires_at' => $expiresAt,
-        'response_mode' =>
-            $request->boolean(
-                'response_mode'
-            ),
-    ];
-    if ($request->hasFile('file')) {
-        $file = $request->file('file');
-        $storedName =
-            $generateFileName($file);
+
+        $extension = $file->getClientOriginalExtension();
+
+        $storedName = $clean . '_' . \Illuminate\Support\Str::uuid()
+            . '.' . $extension;
+
         $path = $file->storeAs(
             'community_files',
             $storedName,
-            'public'
+            'r2'
         );
+
         $data['file'] = $path;
     }
-    $message = CommunityMessage::create(
-        $data
-    );
 
-$community->update([
-    'last_activity_at' => now(),
-]);
+    /*
+    |--------------------------------------------------------------------------
+    | CREATE MESSAGE
+    |--------------------------------------------------------------------------
+    */
 
+    $message = CommunityMessage::create($data);
 
-$message->load([
-    'sender',
-    'community',
-    'repliedMessage.sender'
-]);
-
-
-$members = CommunityMember::where('community_id', $community->id)
-    ->where('user_id', '!=', auth()->id())
-    ->with('user')
-    ->get();
-
-
-
-Log::info('Community email members', [
-    'community_id' => $community->id,
-    'count' => $members->count()
-]);
-
-
-
-foreach($members as $member){
-
-    Log::info('Checking community member', [
-        'member_id' => $member->id,
-        'user_id' => $member->user_id,
+    $community->update([
+        'last_activity_at' => now(),
     ]);
 
-
-    $user = $member->user;
-
-
-    if(!$user){
-
-        Log::warning('No user relationship found', [
-            'member_id'=>$member->id
-        ]);
-
-        continue;
-    }
-
-
-
-    if(!$user->email){
-
-        Log::warning('User has no email', [
-            'user_id'=>$user->id
-        ]);
-
-        continue;
-    }
-
-
-
-    $minutes = $user->last_seen_at
-    ? abs(now()->diffInMinutes($user->last_seen_at))
-    : 60;
-
-
-
-    Log::info('Community user status', [
-        'email'=>$user->email,
-        'offline_minutes'=>$minutes
+    $message->load([
+        'sender',
+        'community',
+        'repliedMessage.sender',
     ]);
 
+    /*
+    |--------------------------------------------------------------------------
+    | EMAIL NOTIFICATIONS FOR OFFLINE MEMBERS
+    |--------------------------------------------------------------------------
+    */
 
+    $members = CommunityMember::where(
+        'community_id',
+        $community->id
+    )
+        ->where('user_id', '!=', $userId)
+        ->with('user')
+        ->get();
 
-    if($minutes > 5){
+    Log::info('Community email members', [
+        'community_id' => $community->id,
+        'count' => $members->count(),
+    ]);
 
+    foreach ($members as $communityMember) {
 
-        Log::info('Sending community email', [
-            'email'=>$user->email
-        ]);
+        $user = $communityMember->user;
 
+        if (!$user || !$user->email) {
+            continue;
+        }
 
-        Mail::to($user->email)
-            ->send(
+        $minutes = $user->last_seen_at
+            ? abs(now()->diffInMinutes($user->last_seen_at))
+            : 60;
+
+        if ($minutes > 5) {
+
+            Mail::to($user->email)->send(
                 new CommunityMessageNotification(
                     $message,
                     $community
                 )
             );
-
-
-        Log::info('Community email sent', [
-            'email'=>$user->email
-        ]);
-
+        }
     }
 
-}
+    /*
+    |--------------------------------------------------------------------------
+    | REALTIME BROADCAST
+    |--------------------------------------------------------------------------
+    */
+
     broadcast(
         new NewCommunityMessage($message)
     )->toOthers();
+
     return response()->json([
         'success' => true,
         'action' => 'send',
@@ -640,104 +742,76 @@ foreach($members as $member){
     ]);
 }
 
+
 public function sendCommunityVoice(Request $request)
 {
     $request->validate([
-
         'community_id' => 'required|exists:communities,id',
-
         'voice' => 'required|file|mimes:webm,mp3,wav,ogg',
-
         'message' => 'nullable|string',
-
-        'replied_to' =>
-            'nullable|exists:community_messages,id',
-
+        'replied_to' => 'nullable|exists:community_messages,id',
     ]);
 
     $community = Community::findOrFail(
         $request->community_id
     );
+
     $member = CommunityMember::where([
         'community_id' => $community->id,
         'user_id' => auth()->id(),
     ])->first();
 
     if (!$member) {
-
         return response()->json([
             'message' => 'Not a member of this community'
         ], 403);
     }
 
-    // =====================================
-    // ONLY ADMIN CAN MESSAGE
-    // =====================================
-
-    if (
-        $community->only_admin_can_message &&
-        !in_array($member->role, [
-            'owner',
-            'admin'
-        ])
-    ) {
-
+    if ($community->is_deleted) {
         return response()->json([
-            'message' =>
-                'Only admins can send messages'
+            'message' => 'This channel has been deleted.'
         ], 403);
     }
 
-    // =====================================
-    // DISAPPEARING MODE
-    // =====================================
+    // ONLY ADMIN CAN MESSAGE
+    if (
+        $community->only_admin_can_message &&
+        !in_array($member->role, ['owner', 'admin'])
+    ) {
+        return response()->json([
+            'message' => 'Only admins can send messages'
+        ], 403);
+    }
 
+    // DISAPPEARING MODE
     $mode = $community->disappearing_mode;
 
     $expiresAt = match ($mode) {
-
         '24h' => now()->addHours(24),
-
         '7d' => now()->addDays(7),
-
         '90d' => now()->addDays(90),
-
         default => null,
     };
 
-    // =====================================
-    // STORE VOICE FILE
-    // =====================================
+    // STORE VOICE FILE IN CLOUDFLARE R2
+    $path = $request->file('voice')->store(
+        'community_voices',
+        'r2'
+    );
 
-    $path = $request
-        ->file('voice')
-        ->store('community_voices', 'public');
-
-    // =====================================
     // CREATE MESSAGE
-    // =====================================
-
     $message = CommunityMessage::create([
-
-        'community_id' =>
-            $community->id,
-
-        'sender_id' =>
-            auth()->id(),
-
+        'community_id' => $community->id,
+        'sender_id' => auth()->id(),
         'type' => 'voice',
-
         'file' => $path,
+        'message' => $request->message,
+        'replied_to' => $request->replied_to,
+        'expires_at' => $expiresAt,
+    ]);
 
-        'message' =>
-            $request->message,
-
-        'replied_to' =>
-            $request->replied_to,
-
-        'expires_at' =>
-            $expiresAt,
-
+    $community->update([
+        'last_activity_at' => now(),
     ]);
 
     $message->load([
@@ -751,9 +825,7 @@ public function sendCommunityVoice(Request $request)
     )->toOthers();
 
     return response()->json([
-
         'message' => $message
-
     ]);
 }
 
@@ -940,61 +1012,61 @@ public function sendPending(Request $request)
     }
 
     public function download($id)
-    {
-        $message = CommunityMessage::findOrFail($id);
+{
+    $message = CommunityMessage::findOrFail($id);
 
-        // only image/video
-        if (
-            !in_array($message->type, [
-                'image',
-                'video'
-            ])
-        ) {
-
-            return response()->json([
-                'message' => 'File not downloadable'
-            ], 403);
-        }
-
-        // file exists
-        if (
-            !$message->file ||
-            !Storage::disk('public')->exists(
-                $message->file
-            )
-        ) {
-
-            return response()->json([
-                'message' => 'File not found'
-            ], 404);
-        }
-
-        $path = Storage::disk('public')
-            ->path($message->file);
-
-        $extension = pathinfo(
-            $path,
-            PATHINFO_EXTENSION
-        );
-
-        $filename =
-            'community_' .
-            $message->id .
-            '_' .
-            time() .
-            '.' .
-            $extension;
-
-        return response()->download(
-            $path,
-            $filename,
-            [
-                'Content-Type' =>
-                    mime_content_type($path),
-            ]
-        );
+    // Only image and video files are downloadable
+    if (!in_array($message->type, ['image', 'video'])) {
+        return response()->json([
+            'message' => 'File not downloadable'
+        ], 403);
     }
 
+    if (!$message->file) {
+        return response()->json([
+            'message' => 'File not found'
+        ], 404);
+    }
+
+    // Check R2 first, then fall back to public storage
+    $disk = null;
+
+    if (Storage::disk('r2')->exists($message->file)) {
+        $disk = 'r2';
+    } elseif (Storage::disk('public')->exists($message->file)) {
+        $disk = 'public';
+    }
+
+    if (!$disk) {
+        return response()->json([
+            'message' => 'File not found'
+        ], 404);
+    }
+
+    $extension = pathinfo(
+        $message->file,
+        PATHINFO_EXTENSION
+    );
+
+    $filename = 'community_' .
+        $message->id .
+        '_' .
+        time() .
+        '.' .
+        $extension;
+
+    $mimeType = Storage::disk($disk)->mimeType(
+        $message->file
+    ) ?: 'application/octet-stream';
+
+    return Storage::disk($disk)->download(
+        $message->file,
+        $filename,
+        [
+            'Content-Type' => $mimeType,
+        ]
+    );
+}
 
    public function pin(Request $request)
         {
@@ -1048,11 +1120,12 @@ public function sendPending(Request $request)
     ]);
 }
     
-    public function forward(Request $request)
+    
+public function forward(Request $request)
 {
     $request->validate([
         'message_ids' => 'required|array|min:1',
-        'message_ids.*' => 'exists:community_messages,id',
+        'message_ids.*' => 'required|integer|distinct|exists:community_messages,id',
 
         'targets' => 'required|array|min:1',
         'targets.*.id' => 'required|integer',
@@ -1066,55 +1139,59 @@ public function sendPending(Request $request)
         'community',
         'approvals',
     ])
-    ->whereIn('id', $request->message_ids)
-    ->get();
+        ->whereIn('id', $request->message_ids)
+        ->get();
+
+    if ($communityMessages->isEmpty()) {
+        return response()->json([
+            'message' => 'No messages found.'
+        ], 404);
+    }
 
     $createdMessages = [];
     $lastChat = null;
     $lastForwardedMessageId = null;
 
     foreach ($request->targets as $target) {
+
+        /*
+        |--------------------------------------------------------------------------
+        | Forward to private user
+        |--------------------------------------------------------------------------
+        */
+
         if ($target['type'] === 'user') {
 
+            if ($target['id'] == $authId) {
+                continue;
+            }
+
+            $recipient = User::find($target['id']);
+
+            if (!$recipient) {
+                continue;
+            }
+
             $pair = [
-                'user_one_id' => min(
-                    $authId,
-                    $target['id']
-                ),
-                'user_two_id' => max(
-                    $authId,
-                    $target['id']
-                ),
+                'user_one_id' => min($authId, $target['id']),
+                'user_two_id' => max($authId, $target['id']),
             ];
 
-            $chat = Chat::where(
-                'user_one_id',
-                $pair['user_one_id']
-            )
-            ->where(
-                'user_two_id',
-                $pair['user_two_id']
-            )
-            ->first();
-
-            if (!$chat) {
-                $chat = Chat::create([
-                    'user_one_id' => $pair['user_one_id'],
-                    'user_two_id' => $pair['user_two_id'],
+            $chat = Chat::firstOrCreate(
+                $pair,
+                [
                     'type' => 'private',
-                ]);
-            }
+                ]
+            );
 
             foreach ($communityMessages as $original) {
 
                 $messageText = $original->message;
 
-                if (
-                    $original->approvals &&
-                    $original->approvals->count()
-                ) {
-                    $latestApproval =
-                        $original->approvals->last();
+                // Use the latest approval response when available
+                if ($original->approvals->isNotEmpty()) {
+
+                    $latestApproval = $original->approvals->last();
 
                     $messageText =
                         $latestApproval->admin_response
@@ -1127,6 +1204,8 @@ public function sendPending(Request $request)
 
                     'message' => $messageText,
                     'type' => $original->type,
+
+                    // Keep the original R2/public storage path
                     'file' => $original->file,
 
                     'receiver_id' => $target['id'],
@@ -1141,6 +1220,7 @@ public function sendPending(Request $request)
 
                     'forward_source_image' =>
                         $original->community?->community_image,
+
                     'forward_source_message_id' =>
                         $original->id,
 
@@ -1150,8 +1230,7 @@ public function sendPending(Request $request)
 
                 $message->load('sender');
 
-                $lastForwardedMessageId =
-                    $message->id;
+                $lastForwardedMessageId = $message->id;
 
                 $createdMessages[] = $message;
             }
@@ -1159,10 +1238,19 @@ public function sendPending(Request $request)
             $lastChat = $chat;
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | Forward to group chat
+        |--------------------------------------------------------------------------
+        */
+
         if ($target['type'] === 'group') {
 
             $chat = Chat::where('id', $target['id'])
                 ->where('type', 'group')
+                ->whereHas('users', function ($query) use ($authId) {
+                    $query->where('users.id', $authId);
+                })
                 ->first();
 
             if (!$chat) {
@@ -1173,12 +1261,10 @@ public function sendPending(Request $request)
 
                 $messageText = $original->message;
 
-                if (
-                    $original->approvals &&
-                    $original->approvals->count()
-                ) {
-                    $latestApproval =
-                        $original->approvals->last();
+                // Use the latest approval response when available
+                if ($original->approvals->isNotEmpty()) {
+
+                    $latestApproval = $original->approvals->last();
 
                     $messageText =
                         $latestApproval->admin_response
@@ -1191,6 +1277,8 @@ public function sendPending(Request $request)
 
                     'message' => $messageText,
                     'type' => $original->type,
+
+                    // Keep the original R2/public storage path
                     'file' => $original->file,
 
                     'is_forwarded' => true,
@@ -1203,6 +1291,7 @@ public function sendPending(Request $request)
 
                     'forward_source_image' =>
                         $original->community?->community_image,
+
                     'forward_source_message_id' =>
                         $original->id,
 
@@ -1212,12 +1301,9 @@ public function sendPending(Request $request)
 
                 $message->load('sender');
 
-                $lastForwardedMessageId =
-                    $message->id;
+                $lastForwardedMessageId = $message->id;
 
                 $createdMessages[] = $message;
-
-              
             }
 
             $lastChat = $chat;
@@ -1226,10 +1312,14 @@ public function sendPending(Request $request)
 
     return response()->json([
         'success' => true,
+
         'chat_id' => $lastChat?->id,
         'chat_type' => $lastChat?->type,
+
         'message_id' => $lastForwardedMessageId,
-        'forwarded_count' => count($request->targets),
+
+        'forwarded_count' => count($createdMessages),
+
         'messages' => $createdMessages,
     ]);
 }
@@ -1563,6 +1653,7 @@ public function addMember(
     ]);
 }
 
+
 public function update(
     Request $request,
     Community $community
@@ -1574,67 +1665,75 @@ public function update(
         'only_admin_can_message' => 'nullable|boolean',
     ]);
 
-    // Optional: only owner/admin can edit
+    /*
+    |--------------------------------------------------------------------------
+    | Check owner/admin permission
+    |--------------------------------------------------------------------------
+    */
+
     $member = CommunityMember::where(
         'community_id',
         $community->id
     )
-    ->where(
-        'user_id',
-        auth()->id()
-    )
-    ->first();
+        ->where('user_id', auth()->id())
+        ->first();
 
     if (
         !$member ||
-        !in_array(
-            $member->role,
-            ['owner', 'admin']
-        )
+        !in_array($member->role, ['owner', 'admin'])
     ) {
-
         return response()->json([
             'message' => 'Unauthorized',
         ], 403);
-
     }
 
-    $imagePath =
-        $community->community_image;
+    /*
+    |--------------------------------------------------------------------------
+    | Handle community image upload
+    |--------------------------------------------------------------------------
+    */
 
-    if (
-        $request->hasFile(
-            'community_image'
-        )
-    ) {
+    $imagePath = $community->community_image;
 
-        // delete old image
-        if (
-            $community->community_image &&
-            Storage::disk('public')->exists(
-                $community->community_image
-            )
-        ) {
+    if ($request->hasFile('community_image')) {
 
-            Storage::disk('public')->delete(
-                $community->community_image
-            );
+        // Upload new image to Cloudflare R2
+        $newImagePath = $request
+            ->file('community_image')
+            ->store('community_images', 'r2');
 
+        // Delete previous image from R2 or public storage
+        if ($community->community_image) {
+
+            if (
+                Storage::disk('r2')->exists(
+                    $community->community_image
+                )
+            ) {
+                Storage::disk('r2')->delete(
+                    $community->community_image
+                );
+            } elseif (
+                Storage::disk('public')->exists(
+                    $community->community_image
+                )
+            ) {
+                Storage::disk('public')->delete(
+                    $community->community_image
+                );
+            }
         }
 
-        $imagePath = $request
-            ->file(
-                'community_image'
-            )
-            ->store(
-                'community_images',
-                'public'
-            );
-
+        $imagePath = $newImagePath;
     }
 
-    $community->update([
+    /*
+    |--------------------------------------------------------------------------
+    | Update community
+    |--------------------------------------------------------------------------
+    */
 
+    $community->update([
         'community_name' =>
             $request->community_name,
 
@@ -1645,60 +1744,77 @@ public function update(
             $imagePath,
 
         'only_admin_can_message' =>
-            $request->only_admin_can_message ?? false,
-
+            $request->boolean('only_admin_can_message'),
     ]);
 
     return response()->json([
-
         'success' => true,
 
-        'message' =>
-            'Channel updated successfully.',
+        'message' => 'Channel updated successfully.',
 
-        'community' =>
-            $community->load('members'),
-
+        'community' => $community->load('members'),
     ]);
-
 }
 
 
-public function clearCommunity(
-    Community $community
-) {
+private function deleteCommunityMessageFiles($messages)
+{
+    foreach ($messages as $message) {
+
+        if (!$message->file) {
+            continue;
+        }
+
+        // Delete from R2 first
+        if (Storage::disk('r2')->exists($message->file)) {
+
+            Storage::disk('r2')->delete($message->file);
+
+        } elseif (Storage::disk('public')->exists($message->file)) {
+
+            // Support older files stored locally
+            Storage::disk('public')->delete($message->file);
+        }
+    }
+}
+
+public function clearCommunity(Community $community)
+{
     $userId = auth()->id();
 
     $member = CommunityMember::where(
         'community_id',
         $community->id
     )
-    ->where(
-        'user_id',
-        $userId
-    )
-    ->first();
+        ->where('user_id', $userId)
+        ->first();
 
     if (
         !$member ||
-        !in_array(
-            $member->role,
-            ['owner', 'admin']
-        )
+        !in_array($member->role, ['owner', 'admin'])
     ) {
         return response()->json([
             'message' => 'Unauthorized.',
         ], 403);
     }
 
+    // Retrieve messages before deleting database records
+    $messages = CommunityMessage::where(
+        'community_id',
+        $community->id
+    )->get();
+
+    // Delete physical attachments from R2/public
+    $this->deleteCommunityMessageFiles($messages);
+
+    // Permanently delete community messages
     CommunityMessage::where(
         'community_id',
         $community->id
     )->delete();
 
     return response()->json([
-        'message' =>
-            'Community messages cleared successfully.',
+        'message' => 'Community messages cleared successfully.',
     ]);
 }
 
@@ -1706,7 +1822,10 @@ public function deleteCommunity(Community $community)
 {
     $userId = auth()->id();
 
-    $member = CommunityMember::where('community_id', $community->id)
+    $member = CommunityMember::where(
+        'community_id',
+        $community->id
+    )
         ->where('user_id', $userId)
         ->first();
 
@@ -1721,49 +1840,15 @@ public function deleteCommunity(Community $community)
         'hidden_until' => now(),
     ]);
 
-    $user = auth()->user();
-
     CommunityMessage::create([
         'community_id' => $community->id,
         'sender_id' => $userId,
         'type' => 'text',
-        //'message' => "{$user->first_name} {$user->last_name} removed this community from their list",
         'is_system' => true,
     ]);
 
     return response()->json([
         'message' => 'Community removed successfully',
-    ]);
-}
-
-public function adminDeleteCommunity(Community $community)
-{
-    $userId = auth()->id();
-
-    $member = CommunityMember::where('community_id', $community->id)
-        ->where('user_id', $userId)
-        ->first();
-
-    if (!$member || !in_array($member->role, ['owner', 'admin'])) {
-        return response()->json([
-            'message' => 'Unauthorized.',
-        ], 403);
-    }
-
-    $member->update([
-        'hidden_for_admin' => true,
-    ]);
-
-    CommunityMessage::create([
-        'community_id' => $community->id,
-        'sender_id' => $userId,
-        'type' => 'text',
-        'message' => 'This channel has been deleted by the administrator.',
-        'is_system' => true,
-    ]);
-
-    return response()->json([
-        'message' => 'Channel deleted from your view.',
     ]);
 }
 
@@ -1901,6 +1986,10 @@ public function store(Request $request)
         ], 403);
     }
 
+    $community = Community::findOrFail(
+        $request->community_id
+    );
+
     $report = CommunityReport::updateOrCreate(
         [
             'community_id' => $request->community_id,
@@ -1913,38 +2002,48 @@ public function store(Request $request)
         ]
     );
 
+    $report->load([
+        'community',
+        'reporter',
+        'reportedUser',
+    ]);
+
     $reporter = auth()->user();
 
-    $community = \App\Models\Community::find($request->community_id);
-
+    // Notify reported user by email
     Mail::to($report->reportedUser->email)
         ->send(new UserReportedMail($report));
 
-    Mail::to($report->reporter->email)
+    // Send confirmation to reporter
+    Mail::to($reporter->email)
         ->send(new ReporterConfirmationMail($report));
 
+    // Create notification
     Notification::create([
         'user_id' => $request->reported_user_id,
         'type' => 'community_reported',
 
         'data' => json_encode([
-            'community_id' => $request->community_id,
+            'community_id' => $community->id,
             'reporter_id' => $authId,
+
             'reporter_name' => trim(
-                $reporter->first_name . ' ' . $reporter->last_name
+                $reporter->first_name . ' ' .
+                $reporter->last_name
             ),
-            'community_name' => $community?->name,
+
+            'community_name' => $community->community_name,
         ]),
 
-        'redirect_url' => "/community/report/{$request->community_id}",
+        'redirect_url' => "/community/report/{$community->id}",
         'read' => false,
     ]);
 
     return response()->json([
-        'message' => 'Community report submitted successfully.'
+        'message' => 'Community report submitted successfully.',
+        'report' => $report,
     ]);
 }
-
 
 
 public function communityReport()
@@ -1954,14 +2053,15 @@ public function communityReport()
         'reporter:id,first_name,last_name,email',
         'reportedUser:id,first_name,last_name,email',
     ])
-    ->latest()
-    ->get();
+        ->latest()
+        ->get();
 }
+
 
 public function show($id)
 {
     $report = CommunityReport::with([
-        'community:id,community_name,image',
+        'community:id,community_name,community_image',
         'reporter:id,first_name,last_name,email',
         'reportedUser:id,first_name,last_name,email',
     ])->find($id);

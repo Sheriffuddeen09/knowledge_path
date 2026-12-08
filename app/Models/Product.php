@@ -100,4 +100,9 @@ class Product extends Model
         return $this->belongsTo(User::class, 'user_id');
     }
 
+    public function views(): HasMany
+    {
+        return $this->hasMany(ProductView::class);
+    }
+
 }

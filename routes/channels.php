@@ -1,12 +1,13 @@
 <?php 
 
 use Illuminate\Support\Facades\Broadcast;
+use Illuminate\Support\Facades\Log;
 
-Broadcast::channel('chat.{chatId}', function ($user, $chatId) {
-    return \App\Models\Chat::where('id', $chatId)
-        ->where(function ($q) use ($user) {
-            $q->where('teacher_id', $user->id)
-              ->orWhere('student_id', $user->id);
-        })->exists();
+Broadcast::channel('users.{userId}', function ($user, $userId) {
+    Log::info('USER CHANNEL AUTHORIZATION', [
+        'authenticated_user_id' => $user->id,
+        'requested_user_id' => $userId,
+    ]);
+
+    return (int) $user->id === (int) $userId;
 });
-

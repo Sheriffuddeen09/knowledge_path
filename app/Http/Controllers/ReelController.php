@@ -22,14 +22,21 @@ use Throwable;
 use Illuminate\Support\Str;
 use App\Mail\NewMessageNotification;
 use App\Models\CommunityMessage;
+use App\Events\UserActivityUpdated;
+
 
 class ReelController extends Controller
 {
    
+// friends
 
 public function store(Request $request)
 {
-    
+    /*
+    |--------------------------------------------------------------------------
+    | 1. Validate request
+    |--------------------------------------------------------------------------
+    */
 
     $request->validate([
         'reel_type' => [
@@ -47,16 +54,15 @@ public function store(Request $request)
             'string',
             'max:5000',
         ],
-        
 
         'visibility' => [
-                'nullable',
-                Rule::in([
-                    'public',
-                    'friends',
-                    'private',
-                ]),
-            ],
+            'nullable',
+            Rule::in([
+                'public',
+                'friends',
+                'private',
+            ]),
+        ],
 
         'background_color' => [
             'nullable',
@@ -69,7 +75,6 @@ public function store(Request $request)
             'string',
             'max:100',
         ],
-
 
         'media' => [
             'required_unless:reel_type,text',
@@ -88,7 +93,6 @@ public function store(Request $request)
             'string',
             'max:700',
         ],
-
 
         'media.*.type' => [
             'required',
@@ -117,30 +121,32 @@ public function store(Request $request)
         ],
     ]);
 
-
     $type = $request->reel_type;
+
+    /*
+    |--------------------------------------------------------------------------
+    | 2. Validate text reels
+    |--------------------------------------------------------------------------
+    */
 
     if ($type === 'text') {
 
         if (!$request->filled('content')) {
 
             return response()->json([
-                'message' =>
-                    'Text is required for a text reel.'
+                'message' => 'Text is required for a text reel.'
             ], 422);
         }
 
         if ($request->hasFile('media')) {
 
             return response()->json([
-                'message' =>
-                    'Text reels cannot contain media.'
+                'message' => 'Text reels cannot contain media.'
             ], 422);
         }
     }
-    $uploadedMedia =
-        $request->file('media', []);
 
+    $uploadedMedia = $request->file('media', []);
 
     if (
         $type !== 'text' &&
@@ -148,26 +154,28 @@ public function store(Request $request)
     ) {
 
         return response()->json([
-            'message' =>
-                'At least one image or video is required.'
+            'message' => 'At least one image or video is required.'
         ], 422);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 3. Determine media types
+    |--------------------------------------------------------------------------
+    */
+
     $hasImages = false;
     $hasVideos = false;
 
-
     foreach ($uploadedMedia as $index => $media) {
 
-        $mediaType =
-            $request->input(
-                "media.$index.type"
-            );
-
+        $mediaType = $request->input(
+            "media.$index.type"
+        );
 
         if ($mediaType === 'image') {
             $hasImages = true;
         }
-
 
         if ($mediaType === 'video') {
             $hasVideos = true;
@@ -177,44 +185,30 @@ public function store(Request $request)
     if ($type === 'image' && $hasVideos) {
 
         return response()->json([
-            'message' =>
-                'An image reel cannot contain videos.'
+            'message' => 'An image reel cannot contain videos.'
         ], 422);
     }
-
 
     if ($type === 'video' && $hasImages) {
 
         return response()->json([
-            'message' =>
-                'A video reel cannot contain images.'
+            'message' => 'A video reel cannot contain images.'
         ], 422);
     }
 
-
-    if (
-        $type === 'image' &&
-        !$hasImages
-    ) {
+    if ($type === 'image' && !$hasImages) {
 
         return response()->json([
-            'message' =>
-                'An image reel requires at least one image.'
+            'message' => 'An image reel requires at least one image.'
         ], 422);
     }
 
-
-    if (
-        $type === 'video' &&
-        !$hasVideos
-    ) {
+    if ($type === 'video' && !$hasVideos) {
 
         return response()->json([
-            'message' =>
-                'A video reel requires at least one video.'
+            'message' => 'A video reel requires at least one video.'
         ], 422);
     }
-
 
     if (
         $type === 'mixed' &&
@@ -222,22 +216,45 @@ public function store(Request $request)
     ) {
 
         return response()->json([
-            'message' =>
-                'A mixed reel must contain both images and videos.'
+            'message' => 'A mixed reel must contain both images and videos.'
         ], 422);
     }
 
-    $totalReelDuration = 0;
+    /*
+    |--------------------------------------------------------------------------
+    | 4. Calculate reel duration
+    |--------------------------------------------------------------------------
+    */
 
+    $totalReelDuration = 0;
 
     foreach ($uploadedMedia as $index => $media) {
 
-        $mediaType =
-            $request->input(
-                "media.$index.type"
-            );
+        $mediaType = $request->input(
+            "media.$index.type"
+        );
+
+        $file = $media['file'] ?? null;
+
+        if (!$file) {
+            return response()->json([
+                'message' => "Media file {$index} is missing."
+            ], 422);
+        }
 
         if ($mediaType === 'image') {
+
+            if (
+                !str_starts_with(
+                    $file->getMimeType(),
+                    'image/'
+                )
+            ) {
+
+                return response()->json([
+                    'message' => "Media item {$index} is not a valid image."
+                ], 422);
+            }
 
             $totalReelDuration += 30;
 
@@ -246,223 +263,252 @@ public function store(Request $request)
 
         if ($mediaType === 'video') {
 
+            if (
+                !str_starts_with(
+                    $file->getMimeType(),
+                    'video/'
+                )
+            ) {
+
+                return response()->json([
+                    'message' => "Media item {$index} is not a valid video."
+                ], 422);
+            }
+
             $trimStart = (float) $request->input(
                 "media.$index.trim_start",
                 0
             );
 
-            $trimEnd = (float) $request->input(
+            $trimEndValue = $request->input(
                 "media.$index.trim_end"
             );
 
-            $videoDuration =
-                $trimEnd - $trimStart;
+            if (
+                $trimEndValue === null ||
+                $trimEndValue === ''
+            ) {
 
+                return response()->json([
+                    'message' => "Video {$index} requires a trim end value."
+                ], 422);
+            }
+
+            $trimEnd = (float) $trimEndValue;
+
+            $videoDuration = $trimEnd - $trimStart;
 
             if ($videoDuration <= 0) {
 
                 return response()->json([
-                    'message' =>
-                        "Invalid video duration for media item {$index}."
+                    'message' => "Invalid video duration for media item {$index}."
                 ], 422);
             }
 
             if ($videoDuration > 90) {
 
                 return response()->json([
-                    'message' =>
-                        'Every video must be trimmed to 1 minute 30 seconds or less.'
+                    'message' => 'Every video must be trimmed to 1 minute 30 seconds or less.'
                 ], 422);
             }
-
 
             $totalReelDuration += $videoDuration;
         }
     }
 
-    $visibility = $request->input(
-    'visibility'
-    ) ?: 'friends';
-    
-    
+    /*
+    |--------------------------------------------------------------------------
+    | 5. Create reel
+    |--------------------------------------------------------------------------
+    */
+
+    $visibility = $request->input('visibility') ?: 'public';
+
     $post = Post::create([
-        'user_id' =>
-            auth()->id(),
+        'user_id' => auth()->id(),
 
-        'post_type' =>
-            'reel',
+        'post_type' => 'reel',
 
-        'reel_type' =>
-            $type,
+        'reel_type' => $type,
 
-        'content' =>
-            $request->content,
-            
+        'content' => $request->content,
 
-        'visibility' =>
-            $visibility,
+        'visibility' => $visibility,
 
-        'background_color' =>
-            $request->background_color,
+        'background_color' => $request->background_color,
 
-        'font' =>
-            $request->font,
+        'font' => $request->font,
 
-        'reel_duration' =>
-            (int) ceil(
-                $totalReelDuration
-            ),
+        'reel_duration' => (int) ceil(
+            $totalReelDuration
+        ),
 
-        'is_new_home' =>
-            0,
+        'is_new_home' => 0,
 
-        'is_new_video' =>
-            1,
+        'is_new_video' => 1,
     ]);
-    foreach (
-        $uploadedMedia
-        as $index => $media
-    ) {
 
-        $file =
-            $media['file'] ?? null;
+    /*
+    |--------------------------------------------------------------------------
+    | 6. Track uploaded and temporary files
+    |--------------------------------------------------------------------------
+    */
 
+    $uploadedR2Paths = [];
 
-        if (!$file) {
-            continue;
-        }
+    $temporaryLocalPaths = [];
 
+    try {
 
-        $mediaType =
-            $request->input(
+        /*
+        |--------------------------------------------------------------------------
+        | 7. Upload reel media
+        |--------------------------------------------------------------------------
+        */
+
+        foreach ($uploadedMedia as $index => $media) {
+
+            $file = $media['file'] ?? null;
+
+            if (!$file) {
+                continue;
+            }
+
+            $mediaType = $request->input(
                 "media.$index.type"
             );
 
-        if ($mediaType === 'image') {
+            /*
+            |--------------------------------------------------------------------------
+            | A. Reel images -> R2
+            |--------------------------------------------------------------------------
+            */
 
-    if (
-        !str_starts_with(
-            $file->getMimeType(),
-            'image/'
-        )
-    ) {
+            if ($mediaType === 'image') {
 
-        $post->delete();
+                $path = $file->store(
+                    'posts/reels/images',
+                    'r2'
+                );
 
-        return response()->json([
-            'message' =>
-                "Media item {$index} is not a valid image."
-        ], 422);
-    }
+                if (!$path) {
+                    throw new \RuntimeException(
+                        "Image upload failed for media item {$index}."
+                    );
+                }
 
-    $path = $file->store(
-        'posts/reels/images',
-        'public'
-    );
+                $uploadedR2Paths[] = $path;
 
-    $postMedia = $post->media()->create([
-        'type' => 'image',
-        'path' => $path,
-        'order' => $index,
-    ]);
+                $postMedia = $post->media()->create([
+                    'type' => 'image',
+                    'path' => $path,
+                    'order' => $index,
+                ]);
 
-    $description = $request->input(
-        "media.$index.description"
-    );
+                $description = $request->input(
+                    "media.$index.description"
+                );
 
-    if (
-        $description &&
-        trim($description) !== ''
-    ) {  
-        $postMedia->description()->create([
-            'type' => 'image',
-            'content' => trim($description),
-        ]);
-    }
+                if (
+                    $description &&
+                    trim($description) !== ''
+                ) {
 
-    continue;
-}
-        if ($mediaType === 'video') {
+                    $postMedia->description()->create([
+                        'type' => 'image',
+                        'content' => trim($description),
+                    ]);
+                }
 
-            $trimStart =
-                (float) $request->input(
+                continue;
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | B. Reel videos -> Local FFmpeg -> R2
+            |--------------------------------------------------------------------------
+            */
+
+            if ($mediaType === 'video') {
+
+                $trimStart = (float) $request->input(
                     "media.$index.trim_start",
                     0
                 );
 
-            $trimEnd =
-                (float) $request->input(
+                $trimEnd = (float) $request->input(
                     "media.$index.trim_end"
                 );
 
+                $duration = $trimEnd - $trimStart;
 
-            $duration =
-                $trimEnd - $trimStart;
+                if (
+                    $duration <= 0 ||
+                    $duration > 90
+                ) {
 
-            if ($duration <= 0) {
-
-                $post->delete();
-
-                return response()->json([
-                    'message' =>
+                    throw new \RuntimeException(
                         "Invalid trim range for video {$index}."
-                ], 422);
-            }
+                    );
+                }
 
+                /*
+                |--------------------------------------------------------------------------
+                | Store original video locally
+                |--------------------------------------------------------------------------
+                */
 
-            if ($duration > 90) {
-
-                $post->delete();
-
-                return response()->json([
-                    'message' =>
-                        "Video {$index} must be 90 seconds or less."
-                ], 422);
-            }
-
-            $originalPath =
-                $file->store(
+                $originalPath = $file->store(
                     'posts/reels/temp',
                     'public'
                 );
 
+                if (!$originalPath) {
+                    throw new \RuntimeException(
+                        "Unable to store original video {$index}."
+                    );
+                }
 
-            $inputPath =
-                Storage::disk('public')
+                $temporaryLocalPaths[] = $originalPath;
+
+                $inputPath = \Storage::disk('public')
                     ->path($originalPath);
 
-            $outputDirectory =
-                'posts/reels/videos';
+                /*
+                |--------------------------------------------------------------------------
+                | Prepare FFmpeg output directory
+                |--------------------------------------------------------------------------
+                */
 
+                $outputDirectory = 'posts/reels/videos';
 
-            Storage::disk('public')
-                ->makeDirectory(
-                    $outputDirectory
-                );
+                \Storage::disk('public')
+                    ->makeDirectory($outputDirectory);
 
-            $outputFilename =
-                'reel_' .
-                uniqid() .
-                '_' .
-                time() .
-                '_' .
-                $index .
-                '.mp4';
+                $outputFilename =
+                    'reel_' .
+                    uniqid() .
+                    '_' .
+                    time() .
+                    '_' .
+                    $index .
+                    '.mp4';
 
+                $outputRelativePath =
+                    $outputDirectory . '/' . $outputFilename;
 
-            $outputRelativePath =
-                $outputDirectory .
-                '/' .
-                $outputFilename;
+                $outputPath = \Storage::disk('public')
+                    ->path($outputRelativePath);
 
+                $temporaryLocalPaths[] = $outputRelativePath;
 
-            $outputPath =
-                Storage::disk('public')
-                    ->path(
-                        $outputRelativePath
-                    );
-            $process =
-                new Process([
+                /*
+                |--------------------------------------------------------------------------
+                | Run FFmpeg
+                |--------------------------------------------------------------------------
+                */
+
+                $process = new \Symfony\Component\Process\Process([
                     'ffmpeg',
 
                     '-ss',
@@ -494,59 +540,55 @@ public function store(Request $request)
                     $outputPath,
                 ]);
 
-
-            $process->setTimeout(300);
-
-            try {
+                $process->setTimeout(300);
 
                 $process->mustRun();
 
-            } catch (Throwable $e) {
+                /*
+                |--------------------------------------------------------------------------
+                | Upload processed MP4 to R2
+                |--------------------------------------------------------------------------
+                */
 
-                Storage::disk('public')
-                    ->delete($originalPath);
-
-                foreach (
-                    $post->media as $savedMedia
-                ) {
-
-                    if (
-                        $savedMedia->path &&
-                        Storage::disk('public')
-                            ->exists(
-                                $savedMedia->path
-                            )
-                    ) {
-
-                        Storage::disk('public')
-                            ->delete(
-                                $savedMedia->path
-                            );
-                    }
+                if (!\Storage::disk('public')->exists($outputRelativePath)) {
+                    throw new \RuntimeException(
+                        "Processed video {$index} was not created."
+                    );
                 }
 
-
-                $post->delete();
-
-
-                return response()->json([
-                    'message' =>
-                        'Video processing failed.',
-
-                    'error' =>
-                        config('app.debug')
-                            ? $e->getMessage()
-                            : null,
-                ], 500);
-            }
-
-            Storage::disk('public')
-                ->delete(
-                    $originalPath
+                $path = \Storage::disk('r2')->putFile(
+                    'posts/reels/videos',
+                    new \Illuminate\Http\File($outputPath)
                 );
-            $postMedia = $post->media()->create([
+
+                if (!$path) {
+                    throw new \RuntimeException(
+                        "Unable to upload processed video {$index} to R2."
+                    );
+                }
+
+                $uploadedR2Paths[] = $path;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Delete temporary local video files
+                |--------------------------------------------------------------------------
+                */
+
+                \Storage::disk('public')->delete([
+                    $originalPath,
+                    $outputRelativePath,
+                ]);
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save R2 object key in database
+                |--------------------------------------------------------------------------
+                */
+
+                $postMedia = $post->media()->create([
                     'type' => 'video',
-                    'path' => $outputRelativePath,
+                    'path' => $path,
                     'order' => $index,
                 ]);
 
@@ -564,45 +606,340 @@ public function store(Request $request)
                         'content' => trim($description),
                     ]);
                 }
+            }
         }
+
+    } catch (\Throwable $e) {
+
+        /*
+        |--------------------------------------------------------------------------
+        | 8. Clean up temporary local files
+        |--------------------------------------------------------------------------
+        */
+
+        if (!empty($temporaryLocalPaths)) {
+
+            \Storage::disk('public')->delete(
+                $temporaryLocalPaths
+            );
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 9. Delete uploaded R2 objects
+        |--------------------------------------------------------------------------
+        */
+
+        if (!empty($uploadedR2Paths)) {
+
+            \Storage::disk('r2')->delete(
+                $uploadedR2Paths
+            );
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 10. Delete incomplete reel
+        |--------------------------------------------------------------------------
+        */
+
+        $post->delete();
+
+        return response()->json([
+            'message' => 'Reel media processing or upload failed.',
+
+            'error' => config('app.debug')
+                ? $e->getMessage()
+                : null,
+
+        ], 500);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 11. Load reel relationships
+    |--------------------------------------------------------------------------
+    */
 
     $post->load([
         'user',
         'media',
     ]);
+
+    /*
+    |--------------------------------------------------------------------------
+    | 12. Generate R2 media URLs
+    |--------------------------------------------------------------------------
+    */
+
+    $post->media->each(function ($media) {
+
+        $media->setAttribute(
+            'url',
+            \Storage::disk('r2')->url($media->path)
+        );
+
+    });
+
+    /*
+    |--------------------------------------------------------------------------
+    | 13. Broadcast new reel to followers
+    |--------------------------------------------------------------------------
+    */
+
+    $followerIds = \DB::table('user_followers')
+        ->where('followed_id', $post->user_id)
+        ->pluck('follower_id');
+
+    foreach ($followerIds as $followerId) {
+
+        broadcast(new UserActivityUpdated(
+            recipientId: (int) $followerId,
+
+            type: 'new_reel',
+
+            entityId: (int) $post->id,
+
+            data: [
+                'reel_id' => $post->id,
+                'post_type' => 'reel',
+                'user_id' => $post->user_id,
+                'visibility' => $post->visibility,
+            ]
+        ));
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | 14. Return response
+    |--------------------------------------------------------------------------
+    */
+
     return response()->json([
-        'success' =>
-            true,
+        'success' => true,
 
-        'message' =>
-            'Reel created successfully.',
+        'message' => 'Reel created successfully.',
 
-        'post' =>
-            $post,
+        'post' => $post,
+
     ], 201);
 }
-   
+
+
+
+
 public function index(Request $request)
 {
     $user = $request->user();
 
+    /*
+    |--------------------------------------------------------------------------
+    | 1. Get users in the logged-in user's private chat list
+    |--------------------------------------------------------------------------
+    */
+
+    $chatUserIds = Chat::query()
+        ->where('type', 'private')
+        ->where(function ($query) use ($user) {
+            $query->where('user_one_id', $user->id)
+                ->orWhere('user_two_id', $user->id);
+        })
+        ->get(['user_one_id', 'user_two_id'])
+        ->map(function ($chat) use ($user) {
+            return (int) (
+                (int) $chat->user_one_id === (int) $user->id
+                    ? $chat->user_two_id
+                    : $chat->user_one_id
+            );
+        })
+        ->filter()
+        ->unique()
+        ->values()
+        ->all();
+
+    /*
+    |--------------------------------------------------------------------------
+    | 2. Include the logged-in user
+    |--------------------------------------------------------------------------
+    */
+
+    $visibleUserIds = array_unique([
+        (int) $user->id,
+        ...$chatUserIds,
+    ]);
+
+    /*
+    |--------------------------------------------------------------------------
+    | 3. Retrieve eligible reels
+    |--------------------------------------------------------------------------
+    */
+
     $reels = Post::query()
         ->where('post_type', 'reel')
-        ->where(
-            'created_at',
-            '>=',
-            now()->subHours(24)
-        )
-        ->whereIn('visibility', [
-            'friends',
-        ])
+        ->where('created_at', '>=', now()->subHours(24))
+        ->whereIn('user_id', $visibleUserIds)
+        ->whereIn('visibility', ['public', 'friends', 'private'])
 
         ->with([
             'user:id,first_name,last_name',
 
             'media' => function ($query) {
+                $query->orderBy('order', 'asc');
+            },
+        ])
 
+        ->withCount([
+            'reelViews',
+            'reelReactions',
+        ])
+
+        ->withExists([
+            'reelViews as has_viewed' => function ($query) use ($user) {
+                $query->where('user_id', $user->id);
+            },
+        ])
+
+        ->with([
+            'reelReactions' => function ($query) use ($user) {
+                $query->where('user_id', $user->id);
+            },
+        ])
+
+        ->latest()
+        ->get();
+
+    /*
+    |--------------------------------------------------------------------------
+    | 4. Format reel data
+    |--------------------------------------------------------------------------
+    */
+
+    $formattedReels = $reels->map(function ($reel) {
+
+        $reelUser = $reel->user;
+
+        return [
+            'id' => $reel->id,
+
+            'reel_type' => $reel->reel_type,
+
+            'content' => $reel->content,
+
+            'visibility' => $reel->visibility,
+
+            'duration' => $reel->reel_duration,
+
+            'created_at' => $reel->created_at,
+
+            'expires_at' => $reel->created_at->copy()->addHours(24),
+
+            'has_viewed' => (bool) $reel->has_viewed,
+
+            'views_count' => (int) $reel->reel_views_count,
+
+            'reactions_count' => (int) $reel->reel_reactions_count,
+
+            'user_reaction' => $reel->reelReactions->first()?->reaction,
+
+            'user' => [
+                'id' => $reelUser?->id,
+
+                'first_name' => $reelUser?->first_name,
+
+                'last_name' => $reelUser?->last_name,
+
+                'initial' => strtoupper(
+                    substr($reelUser?->first_name ?? '', 0, 1)
+                ),
+            ],
+
+            /*
+            |--------------------------------------------------------------------------
+            | R2 media URLs
+            |--------------------------------------------------------------------------
+            */
+
+            'media' => $reel->media->map(function ($media) {
+
+                return [
+                    'id' => $media->id,
+
+                    'type' => $media->type,
+
+                    'url' => \Storage::disk('r2')->url(
+                        $media->path
+                    ),
+
+                    'order' => $media->order,
+
+                    'description' => $media->description,
+                ];
+
+            })->values(),
+        ];
+    });
+
+    /*
+    |--------------------------------------------------------------------------
+    | 5. Separate own reels from other users' reels
+    |--------------------------------------------------------------------------
+    */
+
+    $myReels = $formattedReels
+        ->filter(function ($reel) use ($user) {
+            return (int) $reel['user']['id'] === (int) $user->id;
+        })
+        ->values();
+
+    $otherReels = $formattedReels
+        ->filter(function ($reel) use ($user) {
+            return (int) $reel['user']['id'] !== (int) $user->id;
+        })
+        ->groupBy('user.id')
+        ->map(function ($userReels) {
+            return [
+                'user' => $userReels->first()['user'],
+
+                'reels' => $userReels->values(),
+            ];
+        })
+        ->values();
+
+    /*
+    |--------------------------------------------------------------------------
+    | 6. Return response
+    |--------------------------------------------------------------------------
+    */
+
+    return response()->json([
+        'success' => true,
+
+        'my_reels' => $myReels,
+
+        'reels' => $otherReels,
+
+        'total' => $formattedReels->count(),
+    ]);
+}
+
+
+
+
+public function myReels(Request $request)
+{
+    $user = $request->user();
+
+    $myReels = Post::query()
+        ->where('post_type', 'reel')
+        ->where('user_id', $user->id)
+
+        // Keep the 24-hour reel expiry.
+        ->where('created_at', '>=', now()->subHours(24))
+
+        ->with([
+            'user:id,first_name,last_name',
+
+            'media' => function ($query) {
                 $query
                     ->select([
                         'id',
@@ -618,24 +955,17 @@ public function index(Request $request)
             },
         ])
 
-        // Reel views + total reactions
         ->withCount([
             'reelViews',
             'reelReactions',
         ])
 
-        // Has current user viewed this reel?
         ->withExists([
             'reelViews as has_viewed' => function ($query) use ($user) {
-
-                $query->where(
-                    'user_id',
-                    $user->id
-                );
+                $query->where('user_id', $user->id);
             },
         ])
 
-        // CURRENT USER'S REACTION
         ->addSelect([
             'user_reaction' => ReelReaction::query()
                 ->select('reel_reactions.reaction')
@@ -643,237 +973,98 @@ public function index(Request $request)
                     'reel_reactions.post_id',
                     'posts.id'
                 )
-                ->where(
-                    'reel_reactions.user_id',
-                    $user->id
-                )
+                ->where('reel_reactions.user_id', $user->id)
                 ->limit(1),
         ])
 
         ->latest()
-        ->get();
+        ->get()
 
+        ->map(function ($reel) {
 
-    /*
-    |--------------------------------------------------------------------------
-    | FILTER REELS USER CAN SEE
-    |--------------------------------------------------------------------------
-    */
+            return [
+                'id' => $reel->id,
 
-    $reels = $reels->filter(
-        function ($reel) use ($user) {
+                'reel_type' => $reel->reel_type,
 
-            // Own reels
-            if (
-                (int) $reel->user_id ===
-                (int) $user->id
-            ) {
-                return true;
-            }
+                'content' => $reel->content,
 
-            // Friends reels
-            if (
-                $reel->visibility === 'friends'
-            ) {
+                'visibility' => $reel->visibility,
 
-                return $this->canSeeReel(
-                    $user->id,
-                    $reel->user_id
-                );
-            }
+                'duration' => $reel->reel_duration,
 
-            return false;
-        }
-    );
+                'created_at' => $reel->created_at,
 
-    $reels = $reels
-        ->map(
-            function ($reel) {
+                'expires_at' => $reel->created_at
+                    ->copy()
+                    ->addHours(24),
 
-                return [
+                'has_viewed' => (bool) $reel->has_viewed,
 
-                    'id' =>
-                        $reel->id,
+                'views_count' => (int) $reel->reel_views_count,
 
-                    'reel_type' =>
-                        $reel->reel_type,
+                'reactions_count' => (int) $reel->reel_reactions_count,
 
-                    'content' =>
-                        $reel->content,
+                'user_reaction' => $reel->user_reaction,
 
-                    'visibility' =>
-                        $reel->visibility,
+                'user' => [
+                    'id' => $reel->user->id,
 
-                    'duration' =>
-                        $reel->reel_duration,
+                    'first_name' => $reel->user->first_name,
 
-                    'created_at' =>
-                        $reel->created_at,
+                    'last_name' => $reel->user->last_name,
 
-                    'expires_at' =>
-                        $reel->created_at
-                            ->copy()
-                            ->addHours(24),
+                    'initial' => strtoupper(
+                        mb_substr(
+                            $reel->user->first_name ?: 'U',
+                            0,
+                            1
+                        )
+                    ),
+                ],
 
-                    'has_viewed' =>
-                    (bool) $reel->has_viewed,
+                'media' => $reel->media
+                    ->sortBy('order')
+                    ->values()
+                    ->map(function ($media) {
 
-                    'views_count' =>
-                    (int) $reel->reel_views_count,
+                        return [
+                            'id' => $media->id,
 
-                    'reactions_count' =>
-                    (int) $reel->reel_reactions_count,
+                            'type' => $media->type,
 
-                    'user_reaction' =>
-                    $reel->user_reaction,
-                    'user' => [
-
-                        'id' =>
-                            $reel->user->id,
-
-                        'first_name' =>
-                            $reel->user->first_name,
-
-                        'last_name' =>
-                            $reel->user->last_name,
-
-                        'initial' =>
-                            strtoupper(
-                                mb_substr(
-                                    $reel->user->first_name ?: 'U',
-                                    0,
-                                    1
-                                )
+                            // Cloudflare R2 URL
+                            'url' => \Storage::disk('r2')->url(
+                                $media->path
                             ),
-                    ],
 
-                    'media' =>
-                        $reel->media
-                            ->sortBy('order')
-                            ->values()
-                            ->map(
-                                function ($media) {
+                            'order' => $media->order,
 
-                                    return [
+                            'description' => $media->description
+                                ? [
+                                    'id' => $media->description->id,
 
-                                        'id' =>
-                                            $media->id,
+                                    'type' => $media->description->type,
 
-                                        'type' =>
-                                            $media->type,
-
-                                        'url' =>
-                                            asset(
-                                                'storage/' .
-                                                $media->path
-                                            ),
-
-                                        'order' =>
-                                            $media->order,
-
-                                        'description' =>
-                                            $media->description
-                                                ? [
-
-                                                    'id' =>
-                                                        $media
-                                                            ->description
-                                                            ->id,
-
-                                                    'type' =>
-                                                        $media
-                                                            ->description
-                                                            ->type,
-
-                                                    'content' =>
-                                                        $media
-                                                            ->description
-                                                            ->content,
-
-                                                ]
-                                                : null,
-                                    ];
-                                }
-                            )
-                            ->values(),
-                ];
-            }
-        )
+                                    'content' => $media->description->content,
+                                ]
+                                : null,
+                        ];
+                    })
+                    ->values(),
+            ];
+        })
         ->values();
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | MY REELS
-    |--------------------------------------------------------------------------
-    */
-
-    $myReels = $reels
-        ->filter(
-            function ($reel) use ($user) {
-
-                return (int) $reel['user']['id'] ===
-                    (int) $user->id;
-            }
-        )
-        ->sortBy('created_at')
-        ->values();
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | OTHER USERS
-    |--------------------------------------------------------------------------
-    */
-
-    $otherUsers = $reels
-        ->filter(
-            function ($reel) use ($user) {
-
-                return (int) $reel['user']['id'] !==
-                    (int) $user->id;
-            }
-        )
-        ->groupBy(
-            function ($reel) {
-
-                return $reel['user']['id'];
-            }
-        )
-        ->map(
-            function ($userReels) {
-
-                $first =
-                    $userReels->first();
-
-                return [
-
-                    'user' =>
-                        $first['user'],
-
-                    'reels' =>
-                        $userReels
-                            ->sortBy('created_at')
-                            ->values(),
-                ];
-            }
-        )
-        ->values();
-
 
     return response()->json([
-
-        'success' =>
-            true,
-
-        'my_reels' =>
-            $myReels,
-
-        'reels' =>
-            $otherUsers,
+        'success' => true,
+        'my_reels' => $myReels,
+        'total' => $myReels->count(),
     ]);
 }
 
+
+   
 public function reel()
 {
     $user = auth()->user();
@@ -881,14 +1072,14 @@ public function reel()
     $friendIds = $user
         ->allFriendIds()
         ->toArray();
- 
+
     $viewedReelIds = PostView::where(
         'user_id',
         $user->id
     )
         ->pluck('post_id')
         ->toArray();
- 
+
     $posts = Post::query()
 
         ->where(
@@ -909,12 +1100,12 @@ public function reel()
             $friendIds,
             $user
         ) {
- 
+
             $query->where(
                 'visibility',
                 'public'
             )
- 
+
             ->orWhere(function ($q) use ($user) {
 
                 $q->where(
@@ -927,7 +1118,7 @@ public function reel()
                     );
 
             })
- 
+
             ->orWhere(function ($q) use (
                 $friendIds,
                 $user
@@ -980,11 +1171,11 @@ public function reel()
             'shares',
             'reposts',
         ])
- 
+
         ->latest()
 
         ->get()
- 
+
         ->map(function ($post) use (
             $viewedReelIds
         ) {
@@ -1042,6 +1233,7 @@ public function reel()
                                 $post->user->last_name
                             ),
 
+                        // Profile image remains on public storage.
                         'image' =>
                             $post->user->image
                                 ? asset(
@@ -1065,9 +1257,9 @@ public function reel()
                                 'type' =>
                                     $media->type,
 
+                                // Cloudflare R2 video URL.
                                 'url' =>
-                                    asset(
-                                        'storage/' .
+                                    \Storage::disk('r2')->url(
                                         $media->path
                                     ),
 
@@ -1090,9 +1282,10 @@ public function reel()
 
                 'reposts_count' =>
                     $post->reposts_count,
+
             ];
         })
- 
+
         ->sortBy(function ($post) {
 
             return $post['has_viewed']
@@ -1103,13 +1296,11 @@ public function reel()
 
         ->values();
 
- 
     $hasUnviewedReels = $posts->contains(function ($post) {
 
         return $post['has_viewed'] === false;
 
     });
-
 
     return response()->json([
 
@@ -1128,13 +1319,6 @@ public function reel()
     ]);
 }
 
-
-
-    /*
-    |--------------------------------------------------------------------------
-    | VIEW REEL
-    |--------------------------------------------------------------------------
-    */
 
     public function view(
         Request $request,
@@ -1390,119 +1574,114 @@ public function reel()
 }
 
 
-    private function formatReel(
-        Post $reel,
-        $viewer
-    ) {
-        return [
-            'id' =>
-                $reel->id,
+    
+private function formatReel(
+    Post $reel,
+    $viewer
+) {
+    return [
+        'id' =>
+            $reel->id,
 
-            'reel_type' =>
-                $reel->reel_type,
+        'reel_type' =>
+            $reel->reel_type,
 
-            'content' =>
-                $reel->content,
+        'content' =>
+            $reel->content,
 
-            'visibility' =>
-                $reel->visibility,
+        'visibility' =>
+            $reel->visibility,
 
-            'duration' =>
-                $reel->reel_duration,
+        'duration' =>
+            $reel->reel_duration,
 
-            'created_at' =>
-                $reel->created_at,
+        'created_at' =>
+            $reel->created_at,
 
-            'expires_at' =>
-                $reel->created_at
-                    ->copy()
-                    ->addHours(24),
+        'expires_at' =>
+            $reel->created_at
+                ->copy()
+                ->addHours(24),
 
-            'media' =>
-                $reel->media
-                    ->sortBy('order')
-                    ->values()
-                    ->map(function ($media) {
+        'media' =>
+            $reel->media
+                ->sortBy('order')
+                ->values()
+                ->map(function ($media) {
 
-                        return [
-                            'id' =>
-                                $media->id,
+                    return [
+                        'id' =>
+                            $media->id,
 
-                            'type' =>
-                                $media->type,
+                        'type' =>
+                            $media->type,
 
-                            'url' =>
-                                asset(
-                                    'storage/' .
-                                    $media->path
-                                ),
+                        // Cloudflare R2 media URL
+                        'url' =>
+                            \Storage::disk('r2')->url(
+                                $media->path
+                            ),
 
-                            'order' =>
-                                $media->order,
-                        ];
-                    }),
+                        'order' =>
+                            $media->order,
+                    ];
+                }),
 
-            'views_count' =>
-                $reel->reel_views_count ?? 0,
+        'views_count' =>
+            $reel->reel_views_count ?? 0,
 
-            'user_reaction' =>
-                $reel->reelReactions()
-                    ->where(
-                        'user_id',
-                        $viewer->id
-                    )
-                    ->value('reaction'),
-        ];
+        'user_reaction' =>
+            $reel->reelReactions()
+                ->where(
+                    'user_id',
+                    $viewer->id
+                )
+                ->value('reaction'),
+    ];
+}
+
+
+/*
+|--------------------------------------------------------------------------
+| CAN USER SEE REEL?
+|--------------------------------------------------------------------------
+*/
+
+private function canSeeReel(
+    int $viewerId,
+    int $ownerId
+): bool {
+
+    if ($viewerId === $ownerId) {
+        return true;
     }
-
 
     /*
     |--------------------------------------------------------------------------
-    | CAN USER SEE REEL?
+    | CHECK PRIVATE CHAT RELATIONSHIP
     |--------------------------------------------------------------------------
     */
 
-    private function canSeeReel(
-        int $viewerId,
-        int $ownerId
-    ): bool {
+    return DB::table('chats')
+        ->where(function ($query) use (
+            $viewerId,
+            $ownerId
+        ) {
+            $query
+                ->where('user_one_id', $viewerId)
+                ->where('user_two_id', $ownerId);
+        })
+        ->orWhere(function ($query) use (
+            $viewerId,
+            $ownerId
+        ) {
+            $query
+                ->where('user_one_id', $ownerId)
+                ->where('user_two_id', $viewerId);
+        })
+        ->exists();
+}
 
-        if ($viewerId === $ownerId) {
-            return true;
-        }
-
-        /*
-        |--------------------------------------------------------------------------
-        | PUT YOUR EXISTING CHAT RELATIONSHIP HERE
-        |--------------------------------------------------------------------------
-        |
-        | Example:
-        |
-        | return DB::table('chats')
-        |     ->where(...)
-        |     ->exists();
-        |
-        */
-
-        return DB::table('chats')
-            ->where(function ($query) use (
-                $viewerId,
-                $ownerId
-            ) {
-                $query
-                    ->where('user_one_id', $viewerId)
-                    ->where('user_two_id', $ownerId);
-            })
-            ->orWhere(function ($query) use (
-                $viewerId,
-                $ownerId
-            ) {
-                $query
-                    ->where('user_one_id', $ownerId)
-                    ->where('user_two_id', $viewerId);
-            })
-            ->exists();
-    }
 
 
     public function markViewed(Post $reel)
@@ -1614,6 +1793,7 @@ public function viewUsers(
     ]);
 }
 
+
 public function deleteReel(Request $request, Post $reel)
 {
     $user = $request->user();
@@ -1638,29 +1818,31 @@ public function deleteReel(Request $request, Post $reel)
 
         /*
         |--------------------------------------------------------------------------
-        | Delete physical media files
+        | 1. Load reel media
         |--------------------------------------------------------------------------
         */
 
         $reel->load('media');
 
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Delete physical media files from Cloudflare R2
+        |--------------------------------------------------------------------------
+        */
+
         foreach ($reel->media as $media) {
 
             if ($media->path) {
 
-                $path = storage_path(
-                    'app/public/' . $media->path
+                \Storage::disk('r2')->delete(
+                    $media->path
                 );
-
-                if (file_exists($path)) {
-                    unlink($path);
-                }
             }
         }
 
         /*
         |--------------------------------------------------------------------------
-        | Delete related records
+        | 3. Delete related records
         |--------------------------------------------------------------------------
         */
 
@@ -1677,16 +1859,24 @@ public function deleteReel(Request $request, Post $reel)
 
         /*
         |--------------------------------------------------------------------------
-        | Delete the reel itself
+        | 4. Delete the reel itself
         |--------------------------------------------------------------------------
         */
 
+        $reelId = $reel->id;
+
         $reel->delete();
+
+        /*
+        |--------------------------------------------------------------------------
+        | 5. Return success
+        |--------------------------------------------------------------------------
+        */
 
         return response()->json([
             'success' => true,
             'message' => 'Reel deleted successfully.',
-            'post_id' => $reel->id,
+            'post_id' => $reelId,
         ]);
 
     } catch (\Throwable $e) {
@@ -1733,6 +1923,12 @@ public function shareReel(Request $request, $chatId)
 
         $receiverId = null;
 
+        /*
+        |--------------------------------------------------------------------------
+        | 1. Identify chat receiver
+        |--------------------------------------------------------------------------
+        */
+
         if (
             $chat->teacher_id &&
             $chat->student_id
@@ -1775,6 +1971,11 @@ public function shareReel(Request $request, $chatId)
             ], 403);
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Retrieve reel
+        |--------------------------------------------------------------------------
+        */
 
         $post = Post::with('media')
             ->findOrFail($request->post_id);
@@ -1786,6 +1987,12 @@ public function shareReel(Request $request, $chatId)
                 'message' => 'This post is not a reel.'
             ], 422);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 3. Share text content
+        |--------------------------------------------------------------------------
+        */
 
         if ($request->type === 'text') {
 
@@ -1815,6 +2022,12 @@ public function shareReel(Request $request, $chatId)
 
             ]);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Share image or video from Cloudflare R2
+        |--------------------------------------------------------------------------
+        */
 
         else {
 
@@ -1850,6 +2063,12 @@ public function shareReel(Request $request, $chatId)
                 ], 422);
             }
 
+            /*
+            |--------------------------------------------------------------------------
+            | Get original R2 object key
+            |--------------------------------------------------------------------------
+            */
+
             $sourcePath =
                 $media->path ??
                 $media->file ??
@@ -1863,6 +2082,28 @@ public function shareReel(Request $request, $chatId)
                 ], 404);
             }
 
+            /*
+            |--------------------------------------------------------------------------
+            | R2 disk
+            |--------------------------------------------------------------------------
+            */
+
+            $r2 = Storage::disk('r2');
+
+            if (!$r2->exists($sourcePath)) {
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Original reel media file does not exist.'
+                ], 404);
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Generate chat file path
+            |--------------------------------------------------------------------------
+            */
+
             $extension = pathinfo(
                 $sourcePath,
                 PATHINFO_EXTENSION
@@ -1875,25 +2116,35 @@ public function shareReel(Request $request, $chatId)
                 $media->id .
                 '_' .
                 Str::random(10) .
-                '.' .
-                $extension;
+                ($extension ? '.' . $extension : '');
 
             $chatPath =
                 'chat_files/' .
                 $chatFileName;
 
-            if (!Storage::disk('public')->exists($sourcePath)) {
+            /*
+            |--------------------------------------------------------------------------
+            | Copy media from R2 to R2 chat folder
+            |--------------------------------------------------------------------------
+            */
 
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Original reel media file does not exist.'
-                ], 404);
-            }
-
-            Storage::disk('public')->copy(
+            $copied = $r2->copy(
                 $sourcePath,
                 $chatPath
             );
+
+            if (!$copied) {
+
+                throw new \RuntimeException(
+                    'Unable to copy reel media to chat storage.'
+                );
+            }
+
+            /*
+            |--------------------------------------------------------------------------
+            | Create chat message
+            |--------------------------------------------------------------------------
+            */
 
             $message = Message::create([
 
@@ -1909,19 +2160,37 @@ public function shareReel(Request $request, $chatId)
 
                 'file' => $chatPath,
 
-                'file_name' =>
-                    basename($sourcePath),
+                'file_name' => basename($sourcePath),
 
                 'post_id' => $post->id,
 
             ]);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 5. Increment reel share count
+        |--------------------------------------------------------------------------
+        */
+
         $post->increment('shares_count');
+
+        /*
+        |--------------------------------------------------------------------------
+        | 6. Load message relationships
+        |--------------------------------------------------------------------------
+        */
 
         $message->load([
             'sender',
             'receiver'
         ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | 7. Send email notification
+        |--------------------------------------------------------------------------
+        */
 
         if (
             $message->receiver &&
@@ -1936,6 +2205,12 @@ public function shareReel(Request $request, $chatId)
                 )
             );
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 8. Return response
+        |--------------------------------------------------------------------------
+        */
 
         return response()->json([
 
@@ -1978,39 +2253,80 @@ public function shareReel(Request $request, $chatId)
 }
 
 
+
 public function destroyMedia(Post $reel, PostMedia $media)
 {
     try {
 
         $user = auth()->user();
 
-        if ($reel->user_id !== $user->id) {
+        /*
+        |--------------------------------------------------------------------------
+        | 1. Verify reel ownership
+        |--------------------------------------------------------------------------
+        */
+
+        if ((int) $reel->user_id !== (int) $user->id) {
             return response()->json([
                 'status' => false,
                 'message' => 'You can only delete your own reel.'
             ], 403);
         }
 
-        if ($media->post_id !== $reel->id) {
+        /*
+        |--------------------------------------------------------------------------
+        | 2. Verify media belongs to reel
+        |--------------------------------------------------------------------------
+        */
+
+        if ((int) $media->post_id !== (int) $reel->id) {
             return response()->json([
                 'status' => false,
                 'message' => 'This media does not belong to this reel.'
             ], 404);
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | 3. Delete media from Cloudflare R2
+        |--------------------------------------------------------------------------
+        */
+
         if ($media->path) {
-            Storage::disk('public')->delete(
+
+            Storage::disk('r2')->delete(
                 $media->path
             );
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Delete media database record
+        |--------------------------------------------------------------------------
+        */
+
+        $mediaId = $media->id;
+        $reelId = $reel->id;
+
         $media->delete();
+
+        /*
+        |--------------------------------------------------------------------------
+        | 5. Check remaining media
+        |--------------------------------------------------------------------------
+        */
 
         $remainingMedia = $reel->media()->exists();
 
         $hasContent =
             is_string($reel->content) &&
             trim($reel->content) !== '';
+
+        /*
+        |--------------------------------------------------------------------------
+        | 6. Delete reel if empty
+        |--------------------------------------------------------------------------
+        */
 
         if (!$remainingMedia && !$hasContent) {
 
@@ -2020,17 +2336,23 @@ public function destroyMedia(Post $reel, PostMedia $media)
                 'status' => true,
                 'message' => 'Media deleted and reel removed.',
                 'reel_deleted' => true,
-                'reel_id' => $reel->id,
-                'media_id' => $media->id,
+                'reel_id' => $reelId,
+                'media_id' => $mediaId,
             ]);
         }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 7. Return success
+        |--------------------------------------------------------------------------
+        */
 
         return response()->json([
             'status' => true,
             'message' => 'Media deleted successfully.',
             'reel_deleted' => false,
-            'reel_id' => $reel->id,
-            'media_id' => $media->id,
+            'reel_id' => $reelId,
+            'media_id' => $mediaId,
         ]);
 
     } catch (\Throwable $e) {
@@ -2048,6 +2370,7 @@ public function destroyMedia(Post $reel, PostMedia $media)
         ], 500);
     }
 }
+
 
 public function indexReel()
 {
@@ -2142,12 +2465,23 @@ public function indexReel()
 
                 'duration' => $baseReel->reel_duration,
 
+                /*
+                |--------------------------------------------------------------------------
+                | R2 video media
+                |--------------------------------------------------------------------------
+                */
+
                 'media' => $videoMedia
                     ->map(function ($m) {
                         return [
                             'id' => $m->id,
+
                             'type' => $m->type,
-                            'url' => asset('storage/' . $m->path),
+
+                            'url' => \Storage::disk('r2')->url(
+                                $m->path
+                            ),
+
                             'order' => $m->order,
                         ];
                     })
@@ -2267,9 +2601,9 @@ public function nextReel(Request $request, Post $reel)
 
     /*
     |--------------------------------------------------------------------------
-    | Find next reel
+    | Find next reel index
     |--------------------------------------------------------------------------
-    */
+    */ 
 
     $nextReel = Post::where(
         'post_type',
@@ -2415,8 +2749,8 @@ private function formatReelPost(
 
                 'type' => 'video',
 
-                'url' => asset(
-                    'storage/' . $video->path
+                'url' => \Storage::disk('r2')->url(
+                    $video->path
                 ),
 
                 'order' =>
@@ -2431,8 +2765,8 @@ private function formatReelPost(
 
                     'type' => 'video',
 
-                    'url' => asset(
-                        'storage/' . $video->path
+                    'url' => \Storage::disk('r2')->url(
+                        $video->path
                     ),
 
                     'order' =>
@@ -2473,7 +2807,6 @@ private function formatReelPost(
             $post->reposts()->count(),
     ];
 }
-
 
 public function previousReel(Post $reel)
 {
@@ -2703,26 +3036,6 @@ private function getRandomAdvertisement($userId)
         ])
         ->get();
 
-    \Log::info('ADVERTISEMENT CHECK', [
-        'user_id' => $userId,
-        'count_before_audience_filter' => $advertisements->count(),
-        'advertisements' => $advertisements->map(function ($ad) {
-            return [
-                'id' => $ad->id,
-                'status' => $ad->status,
-                'visibility_unlocked' =>
-                    $ad->visibility_unlocked,
-                'audience' => $ad->audience,
-                'expires_at' =>
-                    $ad->visibility_expires_at,
-                'post_id' =>
-                    $ad->post?->id,
-                'media_count' =>
-                    $ad->post?->media?->count(),
-            ];
-        })->values(),
-    ]);
-
     $advertisements = $advertisements->filter(
         function ($advertisement) use ($userId) {
 
@@ -2737,11 +3050,6 @@ private function getRandomAdvertisement($userId)
         }
     );
 
-    \Log::info('ADVERTISEMENT AFTER AUDIENCE FILTER', [
-        'user_id' => $userId,
-        'count' => $advertisements->count(),
-        'ids' => $advertisements->pluck('id')->values(),
-    ]);
 
     if ($advertisements->isEmpty()) {
         return null;
@@ -2768,8 +3076,8 @@ private function formatAdvertisementPost(
 
                 'type' => $m->type,
 
-                'url' => asset(
-                    'storage/' . $m->path
+                'url' => \Storage::disk('r2')->url(
+                    $m->path
                 ),
             ];
         })
@@ -2848,9 +3156,7 @@ private function formatAdvertisementPost(
                 ?->toISOString(),
     ];
 }
-
- 
-public function fromCommunityMessages(Request $request)
+ public function fromCommunityMessages(Request $request)
 {
     $request->validate([
         'message_ids' => [
@@ -2864,7 +3170,7 @@ public function fromCommunityMessages(Request $request)
             'integer',
             'exists:community_messages,id',
         ],
- 
+
         'media_descriptions' => [
             'nullable',
             'array',
@@ -2883,10 +3189,7 @@ public function fromCommunityMessages(Request $request)
         'approvals',
         'community',
     ])
-        ->whereIn(
-            'id',
-            $request->message_ids
-        )
+        ->whereIn('id', $request->message_ids)
         ->orderBy('id')
         ->get();
 
@@ -2895,14 +3198,11 @@ public function fromCommunityMessages(Request $request)
             'message' => 'No community message was found.',
         ], 422);
     }
- 
+
     $mediaMessages = $messages->filter(function ($message) {
         return in_array(
             $message->type,
-            [
-                'image',
-                'video',
-            ],
+            ['image', 'video'],
             true
         );
     });
@@ -2919,7 +3219,13 @@ public function fromCommunityMessages(Request $request)
             'message' => 'This message type cannot be added to a Reel.',
         ], 422);
     }
- 
+
+    /*
+    |--------------------------------------------------------------------------
+    | Prepare text content
+    |--------------------------------------------------------------------------
+    */
+
     $textParts = [];
 
     foreach ($textMessages as $message) {
@@ -2948,7 +3254,13 @@ public function fromCommunityMessages(Request $request)
     $content = !empty($textParts)
         ? implode("\n\n", $textParts)
         : null;
- 
+
+    /*
+    |--------------------------------------------------------------------------
+    | Determine Reel type
+    |--------------------------------------------------------------------------
+    */
+
     $hasImages = $mediaMessages->contains(
         fn ($message) =>
             $message->type === 'image'
@@ -2960,26 +3272,67 @@ public function fromCommunityMessages(Request $request)
     );
 
     if ($hasImages && $hasVideos) {
-
         $reelType = 'mixed';
-
     } elseif ($hasVideos) {
-
         $reelType = 'video';
-
     } elseif ($hasImages) {
-
         $reelType = 'image';
-
     } else {
-
         $reelType = 'text';
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | R2 and temporary file tracking
+    |--------------------------------------------------------------------------
+    */
+
+    $r2 = \Storage::disk('r2');
+
+    $uploadedPaths = [];
+
+    $temporaryFiles = [];
+
+    /*
+    |--------------------------------------------------------------------------
+    | Cleanup helper
+    |--------------------------------------------------------------------------
+    */
+
+    $cleanup = function () use (
+        &$uploadedPaths,
+        &$temporaryFiles,
+        $r2
+    ) {
+
+        foreach ($uploadedPaths as $path) {
+            try {
+                $r2->delete($path);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        foreach ($temporaryFiles as $file) {
+            if (
+                is_string($file) &&
+                file_exists($file)
+            ) {
+                @unlink($file);
+            }
+        }
+    };
 
     DB::beginTransaction();
 
     try {
- 
+
+        /*
+        |--------------------------------------------------------------------------
+        | Create Reel post
+        |--------------------------------------------------------------------------
+        */
+
         $post = Post::create([
             'user_id' =>
                 $user->id,
@@ -3007,8 +3360,15 @@ public function fromCommunityMessages(Request $request)
         ]);
 
         $totalDuration = 0;
+
         $order = 0;
- 
+
+        /*
+        |--------------------------------------------------------------------------
+        | Process community media
+        |--------------------------------------------------------------------------
+        */
+
         foreach ($mediaMessages as $message) {
 
             if (!$message->file) {
@@ -3016,14 +3376,39 @@ public function fromCommunityMessages(Request $request)
             }
 
             $sourcePath = $message->file;
- 
-            if (
-                !Storage::disk('public')
+
+            /*
+            |--------------------------------------------------------------------------
+            | Find source disk
+            |--------------------------------------------------------------------------
+            |
+            | Supports existing community files on public disk
+            | and newer files stored in R2.
+            |
+            */
+
+            if ($r2->exists($sourcePath)) {
+
+                $sourceDisk = 'r2';
+
+            } elseif (
+                \Storage::disk('public')
                     ->exists($sourcePath)
             ) {
+
+                $sourceDisk = 'public';
+
+            } else {
+
                 continue;
             }
- 
+
+            /*
+            |--------------------------------------------------------------------------
+            | IMAGE
+            |--------------------------------------------------------------------------
+            */
+
             if ($message->type === 'image') {
 
                 $extension =
@@ -3039,10 +3424,50 @@ public function fromCommunityMessages(Request $request)
                     '.' .
                     $extension;
 
-                Storage::disk('public')->copy(
-                    $sourcePath,
-                    $newPath
-                );
+                /*
+                |--------------------------------------------------------------------------
+                | Copy image to R2
+                |--------------------------------------------------------------------------
+                */
+
+                if ($sourceDisk === 'r2') {
+
+                    $r2->copy(
+                        $sourcePath,
+                        $newPath
+                    );
+
+                } else {
+
+                    $stream = \Storage::disk('public')
+                        ->readStream($sourcePath);
+
+                    if (!$stream) {
+                        continue;
+                    }
+
+                    try {
+
+                        $r2->writeStream(
+                            $newPath,
+                            $stream
+                        );
+
+                    } finally {
+
+                        if (is_resource($stream)) {
+                            fclose($stream);
+                        }
+                    }
+                }
+
+                $uploadedPaths[] = $newPath;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save image media
+                |--------------------------------------------------------------------------
+                */
 
                 $postMedia = $post->media()->create([
                     'type' =>
@@ -3054,11 +3479,16 @@ public function fromCommunityMessages(Request $request)
                     'order' =>
                         $order++,
                 ]);
- 
-                $description =
-                    $request->input(
-                        "media_descriptions.{$message->id}"
-                    );
+
+                /*
+                |--------------------------------------------------------------------------
+                | Image description
+                |--------------------------------------------------------------------------
+                */
+
+                $description = $request->input(
+                    "media_descriptions.{$message->id}"
+                );
 
                 if ($description === null) {
                     $description = $message->message;
@@ -3078,18 +3508,96 @@ public function fromCommunityMessages(Request $request)
                                 trim($description),
                         ]);
                 }
- 
+
                 $totalDuration += 30;
 
                 continue;
             }
- 
+
+            /*
+            |--------------------------------------------------------------------------
+            | VIDEO
+            |--------------------------------------------------------------------------
+            */
+
             if ($message->type === 'video') {
 
-                $fullSourcePath =
-                    Storage::disk('public')
-                        ->path($sourcePath);
- 
+                /*
+                |--------------------------------------------------------------------------
+                | Download video temporarily for ffprobe
+                |--------------------------------------------------------------------------
+                |
+                | FFprobe needs a local physical file.
+                | R2 object keys cannot be passed directly to it.
+                |
+                */
+
+                $temporaryVideo = tempnam(
+                    sys_get_temp_dir(),
+                    'community_reel_'
+                );
+
+                if (!$temporaryVideo) {
+                    throw new \RuntimeException(
+                        'Unable to create temporary video file.'
+                    );
+                }
+
+                $temporaryFiles[] = $temporaryVideo;
+
+                $videoStream = \Storage::disk($sourceDisk)
+                    ->readStream($sourcePath);
+
+                if (!$videoStream) {
+                    continue;
+                }
+
+                $localFile = fopen(
+                    $temporaryVideo,
+                    'wb'
+                );
+
+                if (!$localFile) {
+
+                    if (is_resource($videoStream)) {
+                        fclose($videoStream);
+                    }
+
+                    throw new \RuntimeException(
+                        'Unable to open temporary video file.'
+                    );
+                }
+
+                try {
+
+                    $copied = stream_copy_to_stream(
+                        $videoStream,
+                        $localFile
+                    );
+
+                    if ($copied === false) {
+                        throw new \RuntimeException(
+                            'Unable to download the forwarded video.'
+                        );
+                    }
+
+                } finally {
+
+                    if (is_resource($videoStream)) {
+                        fclose($videoStream);
+                    }
+
+                    if (is_resource($localFile)) {
+                        fclose($localFile);
+                    }
+                }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Determine video duration
+                |--------------------------------------------------------------------------
+                */
+
                 $durationCommand =
                     new \Symfony\Component\Process\Process([
                         'ffprobe',
@@ -3099,7 +3607,7 @@ public function fromCommunityMessages(Request $request)
                         'format=duration',
                         '-of',
                         'default=noprint_wrappers=1:nokey=1',
-                        $fullSourcePath,
+                        $temporaryVideo,
                     ]);
 
                 $durationCommand->setTimeout(60);
@@ -3108,14 +3616,15 @@ public function fromCommunityMessages(Request $request)
 
                     $durationCommand->mustRun();
 
-                    $videoDuration =
-                        (float) trim(
-                            $durationCommand->getOutput()
-                        );
+                    $videoDuration = (float) trim(
+                        $durationCommand->getOutput()
+                    );
 
                 } catch (\Throwable $e) {
 
                     DB::rollBack();
+
+                    $cleanup();
 
                     return response()->json([
                         'message' =>
@@ -3127,21 +3636,31 @@ public function fromCommunityMessages(Request $request)
 
                     DB::rollBack();
 
+                    $cleanup();
+
                     return response()->json([
                         'message' =>
                             'The forwarded video has an invalid duration.',
                     ], 422);
                 }
- 
+
                 if ($videoDuration > 90) {
 
                     DB::rollBack();
+
+                    $cleanup();
 
                     return response()->json([
                         'message' =>
                             'The forwarded video is longer than 90 seconds and cannot be added directly to a Reel.',
                     ], 422);
                 }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Upload video to R2
+                |--------------------------------------------------------------------------
+                */
 
                 $extension =
                     pathinfo(
@@ -3156,10 +3675,38 @@ public function fromCommunityMessages(Request $request)
                     '.' .
                     $extension;
 
-                Storage::disk('public')->copy(
-                    $sourcePath,
-                    $newPath
+                $uploadStream = fopen(
+                    $temporaryVideo,
+                    'rb'
                 );
+
+                if (!$uploadStream) {
+                    throw new \RuntimeException(
+                        'Unable to read temporary video file.'
+                    );
+                }
+
+                try {
+
+                    $r2->writeStream(
+                        $newPath,
+                        $uploadStream
+                    );
+
+                } finally {
+
+                    if (is_resource($uploadStream)) {
+                        fclose($uploadStream);
+                    }
+                }
+
+                $uploadedPaths[] = $newPath;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save video media
+                |--------------------------------------------------------------------------
+                */
 
                 $postMedia = $post->media()->create([
                     'type' =>
@@ -3171,11 +3718,16 @@ public function fromCommunityMessages(Request $request)
                     'order' =>
                         $order++,
                 ]);
- 
-                $description =
-                    $request->input(
-                        "media_descriptions.{$message->id}"
-                    );
+
+                /*
+                |--------------------------------------------------------------------------
+                | Video description
+                |--------------------------------------------------------------------------
+                */
+
+                $description = $request->input(
+                    "media_descriptions.{$message->id}"
+                );
 
                 if ($description === null) {
                     $description = $message->message;
@@ -3199,30 +3751,64 @@ public function fromCommunityMessages(Request $request)
                 $totalDuration += $videoDuration;
             }
         }
- 
+
+        /*
+        |--------------------------------------------------------------------------
+        | Validate text Reel
+        |--------------------------------------------------------------------------
+        */
+
         if (
             $reelType === 'text' &&
             !$content
         ) {
+
             DB::rollBack();
+
+            $cleanup();
 
             return response()->json([
                 'message' =>
                     'The selected message has no Reel content.',
             ], 422);
         }
- 
+
+        /*
+        |--------------------------------------------------------------------------
+        | Update Reel duration
+        |--------------------------------------------------------------------------
+        */
+
         $post->update([
             'reel_duration' =>
                 (int) ceil($totalDuration),
         ]);
- 
+
+        /*
+        |--------------------------------------------------------------------------
+        | Load Reel relationships
+        |--------------------------------------------------------------------------
+        */
+
         $post->load([
             'user',
             'media',
         ]);
 
         DB::commit();
+
+        /*
+        |--------------------------------------------------------------------------
+        | Remove temporary local files
+        |--------------------------------------------------------------------------
+        */
+
+        foreach ($temporaryFiles as $file) {
+
+            if (file_exists($file)) {
+                @unlink($file);
+            }
+        }
 
         return response()->json([
             'success' =>
@@ -3243,6 +3829,8 @@ public function fromCommunityMessages(Request $request)
 
         DB::rollBack();
 
+        $cleanup();
+
         report($e);
 
         return response()->json([
@@ -3257,10 +3845,6 @@ public function fromCommunityMessages(Request $request)
         ], 500);
     }
 }
-
-
-
-
 public function fromMessages(Request $request)
 {
     $request->validate([
@@ -3276,11 +3860,6 @@ public function fromMessages(Request $request)
             'exists:messages,id',
         ],
 
-        /*
-        |--------------------------------------------------------------------------
-        | Optional descriptions entered from the Reel review modal
-        |--------------------------------------------------------------------------
-        */
         'media_descriptions' => [
             'nullable',
             'array',
@@ -3300,6 +3879,7 @@ public function fromMessages(Request $request)
     | Get normal chat messages
     |--------------------------------------------------------------------------
     */
+
     $messages = Message::whereIn(
         'id',
         $request->message_ids
@@ -3318,13 +3898,11 @@ public function fromMessages(Request $request)
     | Separate media and text messages
     |--------------------------------------------------------------------------
     */
+
     $mediaMessages = $messages->filter(function ($message) {
         return in_array(
             $message->type,
-            [
-                'image',
-                'video',
-            ],
+            ['image', 'video'],
             true
         );
     });
@@ -3348,6 +3926,7 @@ public function fromMessages(Request $request)
     | Build Reel text content
     |--------------------------------------------------------------------------
     */
+
     $textParts = [];
 
     foreach ($textMessages as $message) {
@@ -3371,6 +3950,7 @@ public function fromMessages(Request $request)
     | Determine Reel type
     |--------------------------------------------------------------------------
     */
+
     $hasImages = $mediaMessages->contains(
         fn ($message) =>
             $message->type === 'image'
@@ -3382,21 +3962,50 @@ public function fromMessages(Request $request)
     );
 
     if ($hasImages && $hasVideos) {
-
         $reelType = 'mixed';
-
     } elseif ($hasVideos) {
-
         $reelType = 'video';
-
     } elseif ($hasImages) {
-
         $reelType = 'image';
-
     } else {
-
         $reelType = 'text';
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | R2 and cleanup tracking
+    |--------------------------------------------------------------------------
+    */
+
+    $r2 = \Storage::disk('r2');
+
+    $uploadedPaths = [];
+
+    $temporaryFiles = [];
+
+    $cleanup = function () use (
+        &$uploadedPaths,
+        &$temporaryFiles,
+        $r2
+    ) {
+
+        foreach ($uploadedPaths as $path) {
+            try {
+                $r2->delete($path);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+
+        foreach ($temporaryFiles as $file) {
+            if (
+                is_string($file) &&
+                file_exists($file)
+            ) {
+                @unlink($file);
+            }
+        }
+    };
 
     DB::beginTransaction();
 
@@ -3407,6 +4016,7 @@ public function fromMessages(Request $request)
         | Create Reel Post
         |--------------------------------------------------------------------------
         */
+
         $post = Post::create([
             'user_id' =>
                 $user->id,
@@ -3434,6 +4044,7 @@ public function fromMessages(Request $request)
         ]);
 
         $totalDuration = 0;
+
         $order = 0;
 
         /*
@@ -3441,6 +4052,7 @@ public function fromMessages(Request $request)
         | Add media to Reel
         |--------------------------------------------------------------------------
         */
+
         foreach ($mediaMessages as $message) {
 
             if (!$message->file) {
@@ -3451,13 +4063,27 @@ public function fromMessages(Request $request)
 
             /*
             |--------------------------------------------------------------------------
-            | Check source file
+            | Detect source storage disk
             |--------------------------------------------------------------------------
+            |
+            | New files may be in R2.
+            | Older files may still be in public storage.
+            |
             */
-            if (
-                !Storage::disk('public')
+
+            if ($r2->exists($sourcePath)) {
+
+                $sourceDisk = 'r2';
+
+            } elseif (
+                \Storage::disk('public')
                     ->exists($sourcePath)
             ) {
+
+                $sourceDisk = 'public';
+
+            } else {
+
                 continue;
             }
 
@@ -3466,6 +4092,7 @@ public function fromMessages(Request $request)
             | IMAGE
             |--------------------------------------------------------------------------
             */
+
             if ($message->type === 'image') {
 
                 $extension =
@@ -3481,10 +4108,50 @@ public function fromMessages(Request $request)
                     '.' .
                     $extension;
 
-                Storage::disk('public')->copy(
-                    $sourcePath,
-                    $newPath
-                );
+                /*
+                |--------------------------------------------------------------------------
+                | Copy image to R2
+                |--------------------------------------------------------------------------
+                */
+
+                if ($sourceDisk === 'r2') {
+
+                    $r2->copy(
+                        $sourcePath,
+                        $newPath
+                    );
+
+                } else {
+
+                    $stream = \Storage::disk('public')
+                        ->readStream($sourcePath);
+
+                    if (!$stream) {
+                        continue;
+                    }
+
+                    try {
+
+                        $r2->writeStream(
+                            $newPath,
+                            $stream
+                        );
+
+                    } finally {
+
+                        if (is_resource($stream)) {
+                            fclose($stream);
+                        }
+                    }
+                }
+
+                $uploadedPaths[] = $newPath;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save image media 'r2'
+                |--------------------------------------------------------------------------
+                */
 
                 $postMedia = $post->media()->create([
                     'type' =>
@@ -3499,16 +4166,13 @@ public function fromMessages(Request $request)
 
                 /*
                 |--------------------------------------------------------------------------
-                | Use review-modal description
-                |
-                | If no new description was supplied,
-                | use the original message text.
+                | Image description
                 |--------------------------------------------------------------------------
                 */
-                $description =
-                    $request->input(
-                        "media_descriptions.{$message->id}"
-                    );
+
+                $description = $request->input(
+                    "media_descriptions.{$message->id}"
+                );
 
                 if ($description === null) {
                     $description = $message->message;
@@ -3534,6 +4198,7 @@ public function fromMessages(Request $request)
                 | Images display for 30 seconds
                 |--------------------------------------------------------------------------
                 */
+
                 $totalDuration += 30;
 
                 continue;
@@ -3544,17 +4209,81 @@ public function fromMessages(Request $request)
             | VIDEO
             |--------------------------------------------------------------------------
             */
+
             if ($message->type === 'video') {
 
-                $fullSourcePath =
-                    Storage::disk('public')
-                        ->path($sourcePath);
+                /*
+                |--------------------------------------------------------------------------
+                | Download video temporarily for ffprobe
+                |--------------------------------------------------------------------------
+                */
+
+                $temporaryVideo = tempnam(
+                    sys_get_temp_dir(),
+                    'chat_reel_'
+                );
+
+                if (!$temporaryVideo) {
+                    throw new \RuntimeException(
+                        'Unable to create temporary video file.'
+                    );
+                }
+
+                $temporaryFiles[] = $temporaryVideo;
+
+                $videoStream = \Storage::disk($sourceDisk)
+                    ->readStream($sourcePath);
+
+                if (!$videoStream) {
+                    continue;
+                }
+
+                $localFile = fopen(
+                    $temporaryVideo,
+                    'wb'
+                );
+
+                if (!$localFile) {
+
+                    if (is_resource($videoStream)) {
+                        fclose($videoStream);
+                    }
+
+                    throw new \RuntimeException(
+                        'Unable to open temporary video file.'
+                    );
+                }
+
+                try {
+
+                    $copied = stream_copy_to_stream(
+                        $videoStream,
+                        $localFile
+                    );
+
+                    if ($copied === false) {
+                        throw new \RuntimeException(
+                            'Unable to download the message video.'
+                        );
+                    }
+
+                } finally {
+
+                    if (is_resource($videoStream)) {
+                        fclose($videoStream);
+                    }
+
+                    if (is_resource($localFile)) {
+                        fclose($localFile);
+                    }
+                }
 
                 /*
                 |--------------------------------------------------------------------------
                 | Get video duration
                 |--------------------------------------------------------------------------
                 */
+
                 $durationCommand =
                     new \Symfony\Component\Process\Process([
                         'ffprobe',
@@ -3564,7 +4293,7 @@ public function fromMessages(Request $request)
                         'format=duration',
                         '-of',
                         'default=noprint_wrappers=1:nokey=1',
-                        $fullSourcePath,
+                        $temporaryVideo,
                     ]);
 
                 $durationCommand->setTimeout(60);
@@ -3573,14 +4302,15 @@ public function fromMessages(Request $request)
 
                     $durationCommand->mustRun();
 
-                    $videoDuration =
-                        (float) trim(
-                            $durationCommand->getOutput()
-                        );
+                    $videoDuration = (float) trim(
+                        $durationCommand->getOutput()
+                    );
 
                 } catch (\Throwable $e) {
 
                     DB::rollBack();
+
+                    $cleanup();
 
                     return response()->json([
                         'message' =>
@@ -3591,6 +4321,8 @@ public function fromMessages(Request $request)
                 if ($videoDuration <= 0) {
 
                     DB::rollBack();
+
+                    $cleanup();
 
                     return response()->json([
                         'message' =>
@@ -3603,15 +4335,24 @@ public function fromMessages(Request $request)
                 | Reel videos cannot exceed 90 seconds
                 |--------------------------------------------------------------------------
                 */
+
                 if ($videoDuration > 90) {
 
                     DB::rollBack();
+
+                    $cleanup();
 
                     return response()->json([
                         'message' =>
                             'The selected video is longer than 90 seconds and cannot be added directly to a Reel.',
                     ], 422);
                 }
+
+                /*
+                |--------------------------------------------------------------------------
+                | Upload video to R2
+                |--------------------------------------------------------------------------
+                */
 
                 $extension =
                     pathinfo(
@@ -3626,10 +4367,38 @@ public function fromMessages(Request $request)
                     '.' .
                     $extension;
 
-                Storage::disk('public')->copy(
-                    $sourcePath,
-                    $newPath
+                $uploadStream = fopen(
+                    $temporaryVideo,
+                    'rb'
                 );
+
+                if (!$uploadStream) {
+                    throw new \RuntimeException(
+                        'Unable to read temporary video file.'
+                    );
+                }
+
+                try {
+
+                    $r2->writeStream(
+                        $newPath,
+                        $uploadStream
+                    );
+
+                } finally {
+
+                    if (is_resource($uploadStream)) {
+                        fclose($uploadStream);
+                    }
+                }
+
+                $uploadedPaths[] = $newPath;
+
+                /*
+                |--------------------------------------------------------------------------
+                | Save video media
+                |--------------------------------------------------------------------------
+                */
 
                 $postMedia = $post->media()->create([
                     'type' =>
@@ -3644,16 +4413,13 @@ public function fromMessages(Request $request)
 
                 /*
                 |--------------------------------------------------------------------------
-                | Use review-modal description
-                |
-                | If no new description was supplied,
-                | use the original message text.
+                | Video description
                 |--------------------------------------------------------------------------
                 */
-                $description =
-                    $request->input(
-                        "media_descriptions.{$message->id}"
-                    );
+
+                $description = $request->input(
+                    "media_descriptions.{$message->id}"
+                );
 
                 if ($description === null) {
                     $description = $message->message;
@@ -3683,11 +4449,15 @@ public function fromMessages(Request $request)
         | Make sure Reel actually contains content
         |--------------------------------------------------------------------------
         */
+
         if (
             $reelType === 'text' &&
             !$content
         ) {
+
             DB::rollBack();
+
+            $cleanup();
 
             return response()->json([
                 'message' =>
@@ -3700,6 +4470,7 @@ public function fromMessages(Request $request)
         | Update total Reel duration
         |--------------------------------------------------------------------------
         */
+
         $post->update([
             'reel_duration' =>
                 (int) ceil($totalDuration),
@@ -3710,12 +4481,25 @@ public function fromMessages(Request $request)
         | Load response data
         |--------------------------------------------------------------------------
         */
+
         $post->load([
             'user',
             'media',
         ]);
 
         DB::commit();
+
+        /*
+        |--------------------------------------------------------------------------
+        | Delete temporary local files
+        |--------------------------------------------------------------------------
+        */
+
+        foreach ($temporaryFiles as $file) {
+            if (file_exists($file)) {
+                @unlink($file);
+            }
+        }
 
         return response()->json([
             'success' =>
@@ -3736,6 +4520,8 @@ public function fromMessages(Request $request)
 
         DB::rollBack();
 
+        $cleanup();
+
         report($e);
 
         return response()->json([
@@ -3749,6 +4535,5 @@ public function fromMessages(Request $request)
 
         ], 500);
     }
-} 
-
+}
 }

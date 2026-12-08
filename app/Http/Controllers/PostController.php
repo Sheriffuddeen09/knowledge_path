@@ -1,7 +1,7 @@
 <?php
 
 namespace App\Http\Controllers;
-
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 use App\Models\Post;
 use App\Models\Notification;
@@ -15,17 +15,19 @@ use App\Models\Message;
 use App\Models\HiddenPost;
 use App\Models\User;
 use App\Models\PostSave;
-use Illuminate\Support\Facades\Log;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\Process\Process;
 use App\Models\Advertisement;
 use App\Models\Product;
+use Illuminate\Support\Facades\Mail;
+use App\Models\ProductView;
+use Illuminate\Support\Facades\Cache;
+use App\Events\UserActivityUpdated;
 
-
+// Storage
 class PostController extends Controller
 {
-// downloadVideo
  public function store(Request $request)
 {
     $request->validate([
@@ -41,6 +43,12 @@ class PostController extends Controller
         'trim_start' => 'nullable|numeric|min:0',
         'trim_end' => 'nullable|numeric|gt:trim_start',
     ]);
+
+    /*
+    |--------------------------------------------------------------------------
+    | 1. Validate post content
+    |--------------------------------------------------------------------------
+    */
 
     if (
         !$request->content &&
@@ -73,164 +81,264 @@ class PostController extends Controller
         ], 422);
     }
 
-    $post = Post::create([
-    'user_id' => auth()->id(),
-    'content' => $request->content,
-    'visibility' => $request->visibility,
+    if (
+        $request->hasFile('video') &&
+        (
+            !$request->filled('trim_start') ||
+            !$request->filled('trim_end')
+        )
+    ) {
+        // No trimming requested: the original video will be uploaded.
+    } elseif ($request->hasFile('video')) {
 
-    'trim_start' => $request->trim_start,
-    'trim_end' => $request->trim_end,
+        $trimStart = (float) $request->trim_start;
+        $trimEnd = (float) $request->trim_end;
 
-    'is_new_home' => 1,
-    'is_new_video' => 0,
-        ]);
-    
-
-    if ($request->hasFile('images')) {
-
-        foreach (
-            $request->file('images')
-            as $index => $image
-        ) {
-
-            $path = $image->store(
-                'posts/images',
-                'public'
-            );
-
-            $post->media()->create([
-                'type' => 'image',
-                'path' => $path,
-                'order' => $index,
-            ]);
+        if ($trimEnd <= $trimStart) {
+            return response()->json([
+                'message' => 'Invalid video trim duration.'
+            ], 422);
         }
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | 2. Create post
+    |--------------------------------------------------------------------------
+    */
 
-    if ($request->hasFile('video')) {
+    $post = Post::create([
+        'user_id' => auth()->id(),
+        'content' => $request->content,
+        'visibility' => $request->visibility,
 
-        $video = $request->file('video');
+        'trim_start' => $request->trim_start,
+        'trim_end' => $request->trim_end,
 
-        if (
-            !$request->filled('trim_start') ||
-            !$request->filled('trim_end')
-        ) {
+        'is_new_home' => 1,
+        'is_new_video' => 0,
+    ]);
 
-            $path = $video->store(
-                'posts/videos',
-                'public'
-            );
+    /*
+    |--------------------------------------------------------------------------
+    | 3. Upload images to Cloudflare R2
+    |--------------------------------------------------------------------------
+    */
 
-        } else {
+    try {
 
-            $trimStart = (float) $request->trim_start;
-            $trimEnd = (float) $request->trim_end;
+        if ($request->hasFile('images')) {
 
-            $duration = $trimEnd - $trimStart;
+            foreach ($request->file('images') as $index => $image) {
 
-            if ($duration <= 0) {
+                $path = $image->store(
+                    'posts/images',
+                    'r2'
+                );
 
-                return response()->json([
-                    'message' => 'Invalid video trim duration.'
-                ], 422);
+                $post->media()->create([
+                    'type' => 'image',
+                    'path' => $path,
+                    'order' => $index,
+                ]);
+            }
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | 4. Upload video to Cloudflare R2
+        |--------------------------------------------------------------------------
+        */
+
+        if ($request->hasFile('video')) {
+
+            $video = $request->file('video');
+
+            /*
+            |--------------------------------------------------------------------------
+            | A. Video without trimming
+            |--------------------------------------------------------------------------
+            */
+
+            if (
+                !$request->filled('trim_start') ||
+                !$request->filled('trim_end')
+            ) {
+
+                $path = $video->store(
+                    'posts/videos',
+                    'r2'
+                );
+
             }
 
-            $originalPath = $video->store(
-                'posts/temp',
-                'public'
-            );
+            /*
+            |--------------------------------------------------------------------------
+            | B. Video with trimming
+            |--------------------------------------------------------------------------
+            */
 
-            $inputPath = Storage::disk('public')
-                ->path($originalPath);
+            else {
 
-            $outputDirectory = 'posts/videos';
+                $trimStart = (float) $request->trim_start;
+                $trimEnd = (float) $request->trim_end;
 
-            Storage::disk('public')
-                ->makeDirectory($outputDirectory);
+                $duration = $trimEnd - $trimStart;
 
-            $outputFilename =
-                'post_' .
-                uniqid() .
-                '_' .
-                time() .
-                '.mp4';
+                /*
+                |--------------------------------------------------------------------------
+                | Store original video temporarily on local storage
+                |--------------------------------------------------------------------------
+                */
 
-            $outputRelativePath =
-                $outputDirectory .
-                '/' .
-                $outputFilename;
+                $originalPath = $video->store(
+                    'posts/temp',
+                    'public'
+                );
 
-            $outputPath = Storage::disk('public')
-                ->path($outputRelativePath);
+                $inputPath = \Storage::disk('public')
+                    ->path($originalPath);
 
-            $process = new Process([
-                'ffmpeg',
+                $outputDirectory = 'posts/videos';
 
-                '-ss',
-                (string) $trimStart,
+                \Storage::disk('public')
+                    ->makeDirectory($outputDirectory);
 
-                '-i',
-                $inputPath,
+                $outputFilename =
+                    'post_' .
+                    uniqid() .
+                    '_' .
+                    time() .
+                    '.mp4';
 
-                '-t',
-                (string) $duration,
+                $outputRelativePath =
+                    $outputDirectory . '/' . $outputFilename;
 
-                '-c:v',
-                'libx264',
+                $outputPath = \Storage::disk('public')
+                    ->path($outputRelativePath);
 
-                '-preset',
-                'fast',
+                /*
+                |--------------------------------------------------------------------------
+                | Run FFmpeg
+                |--------------------------------------------------------------------------
+                */
 
-                '-crf',
-                '23',
+                $process = new \Symfony\Component\Process\Process([
+                    'ffmpeg',
 
-                '-c:a',
-                'aac',
+                    '-ss',
+                    (string) $trimStart,
 
-                '-movflags',
-                '+faststart',
+                    '-i',
+                    $inputPath,
 
-                '-y',
+                    '-t',
+                    (string) $duration,
 
-                $outputPath,
-            ]);
+                    '-c:v',
+                    'libx264',
 
-            $process->setTimeout(300);
+                    '-preset',
+                    'fast',
 
-            try {
+                    '-crf',
+                    '23',
+
+                    '-c:a',
+                    'aac',
+
+                    '-movflags',
+                    '+faststart',
+
+                    '-y',
+
+                    $outputPath,
+                ]);
+
+                $process->setTimeout(300);
 
                 $process->mustRun();
 
-            } catch (\Throwable $e) {
+                /*
+                |--------------------------------------------------------------------------
+                | Upload processed video to R2
+                |--------------------------------------------------------------------------
+                */
 
-                Storage::disk('public')
-                    ->delete($originalPath);
+                $path = \Storage::disk('r2')->putFile(
+                    'posts/videos',
+                    new \Illuminate\Http\File($outputPath)
+                );
 
-                $post->delete();
+                if (!$path) {
+                    throw new \RuntimeException(
+                        'Unable to upload processed video to R2.'
+                    );
+                }
 
-                return response()->json([
-                    'message' =>
-                        'Video processing failed.',
-                    'error' =>
-                        config('app.debug')
-                            ? $e->getMessage()
-                            : null,
-                ], 500);
+                /*
+                |--------------------------------------------------------------------------
+                | Delete temporary local files
+                |--------------------------------------------------------------------------
+                */
+
+                \Storage::disk('public')->delete([
+                    $originalPath,
+                    $outputRelativePath,
+                ]);
             }
 
-            Storage::disk('public')
-                ->delete($originalPath);
+            /*
+            |--------------------------------------------------------------------------
+            | Save R2 object key in database
+            |--------------------------------------------------------------------------
+            */
 
-            $path = $outputRelativePath;
+            $post->media()->create([
+                'type' => 'video',
+                'path' => $path,
+                'order' => 0,
+            ]);
         }
 
-        $post->media()->create([
-            'type' => 'video',
-            'path' => $path,
-            'order' => 0,
-        ]);
-    }
+    } catch (\Throwable $e) {
 
+        /*
+        |--------------------------------------------------------------------------
+        | Clean up local temporary files if they exist
+        |--------------------------------------------------------------------------
+        */
+
+        if (isset($originalPath)) {
+            \Storage::disk('public')->delete($originalPath);
+        }
+
+        if (isset($outputRelativePath)) {
+            \Storage::disk('public')->delete($outputRelativePath);
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Delete any R2 objects uploaded for this failed post
+        |--------------------------------------------------------------------------
+        */
+
+        $post->load('media');
+
+        foreach ($post->media as $media) {
+            \Storage::disk('r2')->delete($media->path);
+        }
+
+        $post->media()->delete();
+        $post->delete();
+
+        return response()->json([
+            'message' => 'Media upload or processing failed.',
+            'error' => config('app.debug')
+                ? $e->getMessage()
+                : null,
+        ], 500);
+    }
     $hasVideo = $post
         ->media()
         ->where('type', 'video')
@@ -250,445 +358,721 @@ class PostController extends Controller
 
     $post->update([
         'is_new_home' => 1,
-        'is_new_video' =>
-            $isVideoOnly ? 1 : 0,
+        'is_new_video' => $isVideoOnly ? 1 : 0,
     ]);
 
+    if ($post->visibility === 'public') {
+
+        $recipientIds = \DB::table('users')
+            ->where('id', '!=', $post->user_id)
+            ->pluck('id');
+
+        foreach ($recipientIds as $recipientId) {
+
+            broadcast(new UserActivityUpdated(
+                recipientId: (int) $recipientId,
+                type: 'new_post',
+                entityId: (int) $post->id,
+                data: [
+                    'post_id' => (int) $post->id,
+                    'post_type' => 'post',
+                    'user_id' => (int) $post->user_id,
+                    'visibility' => $post->visibility,
+                ]
+            ));
+        }
+    }
+
+    $author = $request->user();
+
+    $authorName = trim(
+        $author->first_name . ' ' . $author->last_name
+    );
+
+    $postUrl = '/post/' . $post->id;
+
+    $chatUserIds = collect();
+
+    $upgrade = $author->upgrade;
+
+    if (
+        $upgrade &&
+        $upgrade->status === 'approved' &&
+        (bool) $upgrade->tag_enabled
+    ) {
+
+        $chatUserIds = \DB::table('chat_user as author_chat')
+            ->join(
+                'chats as c',
+                'c.id',
+                '=',
+                'author_chat.chat_id'
+            )
+            ->join(
+                'chat_user as recipient_chat',
+                'recipient_chat.chat_id',
+                '=',
+                'c.id'
+            )
+            ->where('author_chat.user_id', $author->id)
+            ->where('c.type', 'private')
+            ->where('recipient_chat.user_id', '!=', $author->id)
+            ->distinct()
+            ->pluck('recipient_chat.user_id')
+            ->map(fn ($id) => (int) $id)
+            ->values();
+    }
+
+    foreach ($chatUserIds as $recipientId) {
+
+        \App\Models\Notification::create([
+            'user_id' => $recipientId,
+
+            'type' => 'post_tagged',
+
+            'data' => json_encode([
+                'post_id' => $post->id,
+                'user_id' => $author->id,
+                'tagged_by' => $authorName,
+                'name' => $authorName,
+                'post_content' => $post->content,
+            ]),
+
+            'redirect_url' => $postUrl,
+
+            'read' => false,
+        ]);
+    }
+
+    $followerIds = \DB::table('user_followers')
+        ->where('user_id', $author->id)
+        ->pluck('follower_id')
+        ->map(fn ($id) => (int) $id)
+        ->unique()
+        ->reject(fn ($id) => $id === (int) $author->id);
+
+    $followersToNotify = $followerIds->diff($chatUserIds);
+
+    foreach ($followersToNotify as $recipientId) {
+
+        \App\Models\Notification::create([
+            'user_id' => $recipientId,
+
+            'type' => 'new_followed_post',
+
+            'data' => json_encode([
+                'post_id' => $post->id,
+                'user_id' => $author->id,
+                'name' => $authorName,
+                'post_content' => $post->content,
+            ]),
+
+            'redirect_url' => $postUrl,
+
+            'read' => false,
+        ]);
+    }
+
+    $post->load([
+        'media',
+        'user',
+    ]);
+
+    $post->media->each(function ($media) {
+
+        $media->setAttribute(
+            'url',
+            \Storage::disk('r2')->url($media->path)
+        );
+
+    });
+
+    $post->user->setAttribute(
+        'name',
+        trim(
+            ($post->user->first_name ?? '') . ' ' .
+            ($post->user->last_name ?? '')
+        )
+    );
+
     return response()->json([
-        'post' => $post->load('media')
+        'post' => array_merge(
+            $post->toArray(),
+            [
+                'created_at' => $post->created_at
+                    ? $post->created_at->diffForHumans()
+                    : null,
+            ]
+        ),
     ], 201);
 }
 
-
-
+// $media
 public function index(Request $request)
 {
     $user = $request->user();
 
+    if (!$user) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Unauthenticated.',
+        ], 401);
+    }
+
     $friendIds = $user->allFriendIds()->toArray();
- 
 
     $isRefresh = $request->boolean('refresh');
+    $perPage = 12;
 
-    $viewedPostIds = [];
+    $cursor = $request->input('cursor', 0);
 
-    if (!$isRefresh) {
-        $viewedPostIds = PostView::where('user_id', $user->id)
-            ->pluck('post_id')
-            ->toArray();
+    if (
+        !is_numeric($cursor) ||
+        (int) $cursor < 0 ||
+        (string) $cursor !== (string) (int) $cursor
+    ) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Invalid feed cursor.',
+        ], 422);
     }
- 
-    
-    $postsQuery = Post::query()
 
-    ->where('post_type', '!=', 'reel')
+    $cursor = (int) $cursor;
 
-    // Only posts with an existing user
-    ->whereHas('user')
+    $requestedSession = $request->input('feed_session');
 
-    ->when(
-        !$isRefresh,
-        function ($query) use ($viewedPostIds) {
-            $query->whereNotIn(
-                'id',
-                $viewedPostIds
-            );
-        }
-    )
-
-    ->where(function ($query) use ($friendIds, $user) {
-
-        // PUBLIC
-        $query->where(
-            'visibility',
-            'public'
+    if (
+        $requestedSession !== null &&
+        (
+            !is_string($requestedSession) ||
+            !Str::isUuid($requestedSession)
         )
+    ) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Invalid feed session.',
+        ], 422);
+    }
 
-        // PRIVATE - owner only
-        ->orWhere(function ($q) use ($user) {
+    $feedSession = $requestedSession;
 
-            $q->where(
-                'visibility',
-                'private'
-            )
-            ->where(
-                'user_id',
-                $user->id
-            );
+    $feedCacheKey = $feedSession
+        ? "post_feed:{$user->id}:{$feedSession}"
+        : null;
 
+    $feedIds = (!$isRefresh && $feedCacheKey)
+        ? Cache::get($feedCacheKey)
+        : null;
+
+    $createNewSession = (
+        $isRefresh ||
+        !is_array($feedIds) ||
+        !$feedSession
+    );
+
+     
+
+    $basePostsQuery = Post::query()
+        ->whereHas('user')
+        ->where(function ($query) {
+            $query->whereNull('post_type')
+                ->orWhere('post_type', '!=', 'reel');
         })
+        ->where(function ($query) use ($friendIds, $user) {
+            $query->where('visibility', 'public')
+                ->orWhere(function ($q) use ($user) {
+                    $q->where('visibility', 'private')
+                        ->where('user_id', $user->id);
+                })
+                ->orWhere(function ($q) use ($friendIds, $user) {
+                    $q->where('visibility', 'friends')
+                        ->where(function ($sub) use ($friendIds, $user) {
+                            $sub->where('user_id', $user->id);
 
-        // FRIENDS
-        ->orWhere(function ($q) use (
-            $friendIds,
-            $user
-        ) {
+                            if (!empty($friendIds)) {
+                                $sub->orWhereIn('user_id', $friendIds);
+                            }
+                        });
+                });
+        })
+        ->with([
+            'user:id,first_name,last_name,image,role',
+            'user.upgrade',
+            'user.approvedUpgradeQuestions',
+            'media',
+            'advertisement',
+            'originalPost' => function ($query) {
+                $query->withCount([
+                    'reactions',
+                    'comments',
+                    'shares',
+                    'reposts',
+                ]);
+            },
+            'originalPost.user:id,first_name,last_name,image,role',
+            'originalPost.user.upgrade',
+            'originalPost.user.approvedUpgradeQuestions',
+            'originalPost.media',
+        ])
+        ->withCount([
+            'reactions',
+            'comments',
+            'shares',
+            'reposts',
+        ]);
+ 
+    if ($createNewSession) {
+        $feedSession = (string) Str::uuid();
 
-            $q->where(
-                'visibility',
-                'friends'
-            )
+        $feedCacheKey = "post_feed:{$user->id}:{$feedSession}";
 
-            ->where(function ($sub) use (
-                $friendIds,
-                $user
-            ) {
+        $eligiblePostsQuery = clone $basePostsQuery;
 
-                $sub->where(
-                    'user_id',
-                    $user->id
-                )
-                ->orWhereIn(
-                    'user_id',
-                    $friendIds
+        if (!$isRefresh) {
+            $viewedPostIds = PostView::where('user_id', $user->id)
+                ->pluck('post_id')
+                ->all();
+
+            if (!empty($viewedPostIds)) {
+                $eligiblePostsQuery->whereNotIn(
+                    'id',
+                    $viewedPostIds
                 );
+            }
+        }
 
-            });
+        $feedIds = $eligiblePostsQuery
+            ->reorder()
+            ->pluck('id')
+            ->shuffle()
+            ->values()
+            ->all();
 
-        });
-
-    })
-
-    ->with([
-
-        'user:id,first_name,last_name,image',
-
-        'media',
-
-        'advertisement',
-
-        'originalPost' => function ($query) {
-
-            $query->withCount([
-                'reactions',
-                'comments',
-                'shares',
-                'reposts',
-            ]);
-
-        },
-
-        'originalPost.user:id,first_name,last_name,image',
-
-        'originalPost.media',
-
-    ])
-
-    ->withCount([
-        'reactions',
-        'comments',
-        'shares',
-        'reposts',
-    ])
-
-    ->inRandomOrder();
-
-    $posts = $postsQuery
-    ->get()
-    ->map(function ($post) {
-
-        $isRepost = !is_null(
-            $post->original_post_id
+        Cache::put(
+            $feedCacheKey,
+            $feedIds,
+            now()->addMinutes(30)
         );
 
-        $basePost = $post->original_post_id
-            ? $post->rootOriginal()
-            : $post;
+        $cursor = 0;
+    }
+ 
 
-        /*
-        |--------------------------------------------------------------------------
-        | Safety checks
-        |--------------------------------------------------------------------------
-        */
+    $batchIds = array_slice(
+        $feedIds,
+        $cursor,
+        $perPage
+    );
 
-        if (!$basePost) {
-            return null;
-        }
+    $nextOffset = $cursor + count($batchIds);
 
-        if (!$post->user) {
-            return null;
-        }
+    $hasMorePosts = $nextOffset < count($feedIds);
 
-        if (!$basePost->user) {
-            return null;
-        }
+    $nextCursor = $hasMorePosts
+        ? $nextOffset
+        : null;
+ 
 
-        /*
-        |--------------------------------------------------------------------------
-        | Advertisement
-        |--------------------------------------------------------------------------
-        */
+    $batchPosts = empty($batchIds)
+        ? collect()
+        : (clone $basePostsQuery)
+            ->whereIn('id', $batchIds)
+            ->get()
+            ->keyBy('id');
 
-        $advertisement = $post->advertisement
+    $posts = collect($batchIds)
+        ->map(function ($id) use ($batchPosts) {
+            return $batchPosts->get($id);
+        })
+        ->filter()
+        ->map(function ($post) {
+            $isRepost = !is_null($post->original_post_id);
+
+            $basePost = $isRepost
+                ? $post->rootOriginal()
+                : $post;
+
+            if (
+                !$basePost ||
+                !$post->user ||
+                !$basePost->user
+            ) {
+                return null;
+            }
+
+            $advertisement = $post->advertisement
+                ? [
+                    'id' => $post->advertisement->id,
+                    'type' => $post->advertisement->type,
+                ]
+                : null;
+
+            $repostedBy = $isRepost
             ? [
-                'id' =>
-                    $post->advertisement->id,
+                'id' => $post->user->id,
+                'name' => trim(
+                    $post->user->first_name . ' ' .
+                    $post->user->last_name
+                ),
+                'image' => $post->user->image,
+                'role' => $post->user->role,
 
-                'type' =>
-                    $post->advertisement->type,
+                'upgrade' => $post->user->upgrade &&
+                    $post->user->upgrade->status === 'approved'
+                        ? [
+                            'profile_type' => $post->user->upgrade->profile_type,
+                            'status' => $post->user->upgrade->status,
+                        ]
+                        : null,
             ]
             : null;
 
-        /*
-        |--------------------------------------------------------------------------
-        | Reposted By
-        |--------------------------------------------------------------------------
-        */
+            $postUser = [
+            'id' => $basePost->user->id,
+            'first_name' => $basePost->user->first_name,
+            'last_name' => $basePost->user->last_name,
 
-        $repostedBy = $isRepost
-            ? [
-                'id' =>
-                    $post->user->id,
+            'name' => trim(
+                ($basePost->user->first_name ?? '') . ' ' .
+                ($basePost->user->last_name ?? '')
+            ),
 
-                'name' =>
-                    trim(
-                        $post->user->first_name .
-                        ' ' .
-                        $post->user->last_name
-                    ),
+            'image' => $basePost->user->image,
+            'role' => $basePost->user->role,
 
-                'image' =>
-                    $post->user->image,
-            ]
-            : null;
+            'upgrade' => $basePost->user->upgrade &&
+                $basePost->user->upgrade->status === 'approved'
+                    ? [
+                        'profile_type' => $basePost->user->upgrade->profile_type,
+                        'status' => $basePost->user->upgrade->status,
+                        'business_description' => $basePost->user->upgrade->business_description,
+                    ]
+                    : null,
 
-        /*
-        |--------------------------------------------------------------------------
-        | Base User
-        |--------------------------------------------------------------------------
-        */
+            'approved_questions' => (
+                $basePost->user->upgrade &&
+                $basePost->user->upgrade->status === 'approved' &&
+                $basePost->user->upgrade->profile_type === 'question_page'
+            )
+                ? $basePost->user->approvedUpgradeQuestions
+                    ->where('post_id', $basePost->id)
+                    ->map(fn ($question) => [
+                        'id' => $question->id,
+                        'post_id' => $question->post_id,
+                        'category' => $question->category,
+                        'question' => $question->question,
+                        'answer' => $question->answer,
+                        'approved_at' => $question->approved_at,
+                    ])->values()
+                : [],
+        ];
+ 
 
-        $postUser = [
-            'id' =>
-                $basePost->user->id,
+            $media = $basePost->media
+                ->map(function ($m) {
+                    return [
+                        'id' => $m->id,
+                        'type' => $m->type,
+                        'url' => \Storage::disk('r2')->url($m->path),
+                    ];
+                })
+                ->values();
+            return [
+                'id' => $post->id,
 
-            'name' =>
-                trim(
-                    $basePost->user->first_name .
-                    ' ' .
-                    $basePost->user->last_name
+                'feed_type' => 'post',
+                'post_type' => $post->post_type,
+                'is_reel' => false,
+
+                'is_repost' => $isRepost,
+                'original_post_id' => $post->original_post_id,
+
+                'reel_type' => null,
+                'is_new_video' => false,
+                'reel_duration' => null,
+                'trim_start' => null,
+                'trim_end' => null,
+
+                'is_advertisement' => !is_null(
+                    $post->advertisement_id
                 ),
 
-            'image' =>
-                $basePost->user->image,
-        ];
+                'advertisement' => $advertisement,
+                'reposted_by' => $repostedBy,
 
-        /*
-        |--------------------------------------------------------------------------
-        | Media
-        |--------------------------------------------------------------------------
-        */
+                'content' => $basePost->content,
+                'media' => $media,
+                'user' => $postUser,
 
-        $media = $basePost->media
+                'is_live' => (bool) $basePost->is_live,
+                'live_status' => $basePost->live_status,
+                'live_room_name' => $basePost->live_room_name,
+
+                'live_started_at' => $basePost->live_started_at
+                    ? $basePost->live_started_at->toISOString()
+                    : null,
+
+                'live_ended_at' => $basePost->live_ended_at
+                    ? $basePost->live_ended_at->toISOString()
+                    : null,
+
+                'live_viewers_count' => (int) (
+                    $basePost->live_viewers_count ?? 0
+                ),
+
+                'created_at' => $post->created_at
+                    ? $post->created_at->diffForHumans()
+                    : null,
+
+                'original_created_at' => $basePost->created_at
+                    ? $basePost->created_at->diffForHumans()
+                    : null,
+                'reactions_count' => $basePost->reactions_count ?? 0,
+                'comments_count' => $basePost->comments_count ?? 0,
+                'shares_count' => $basePost->shares_count ?? 0,
+                'reposts_count' => $basePost->reposts_count ?? 0,
+            ];
+        })
+        ->filter()
+        ->values();
+
+     
+    $reelCacheKey = "post_feed_reels:{$user->id}:{$feedSession}";
+
+    // Reels already marked as viewed by this user. $reelMedia
+    $viewedReelIds = PostView::query()
+        ->where('user_id', $user->id)
+        ->whereIn(
+            'post_id',
+            Post::query()
+                ->where('post_type', 'reel')
+                ->select('id')
+        )
+        ->pluck('post_id')
+        ->map(fn ($id) => (int) $id)
+        ->all();
+
+    // Avoid repeating reels already supplied in this feed session.
+    $shownReelIds = $isRefresh
+        ? []
+        : (Cache::get($reelCacheKey, []) ?? []);
+
+    if (!is_array($shownReelIds)) {
+        $shownReelIds = [];
+    }
+
+    $shownReelIds = array_values(array_unique(
+        array_map('intval', $shownReelIds)
+    ));
+
+    if ($isRefresh) {
+        Cache::forget($reelCacheKey);
+    }
+ 
+    $reelQuery = Post::query()
+        ->where('post_type', 'reel')
+        ->whereHas('user')
+        ->where(function ($query) use ($friendIds, $user) {
+            $query->where('visibility', 'public')
+                ->orWhere(function ($q) use ($user) {
+                    $q->where('visibility', 'private')
+                        ->where('user_id', $user->id);
+                })
+                ->orWhere(function ($q) use ($friendIds, $user) {
+                    $q->where('visibility', 'friends')
+                        ->where(function ($sub) use ($friendIds, $user) {
+                            $sub->where('user_id', $user->id);
+
+                            if (!empty($friendIds)) {
+                                $sub->orWhereIn('user_id', $friendIds);
+                            }
+                        });
+                });
+        })
+        ->when(
+            !empty($viewedReelIds),
+            fn ($query) => $query->whereNotIn(
+                'id',
+                $viewedReelIds
+            )
+        )
+        ->when(
+            !empty($shownReelIds),
+            fn ($query) => $query->whereNotIn(
+                'id',
+                $shownReelIds
+            )
+        )
+        ->with([
+            'user:id,first_name,last_name,image,role',
+            'media',
+        ]);
+ 
+
+    $randomReel = $reelQuery
+        ->inRandomOrder()
+        ->first();
+
+    if ($randomReel) {
+        $reelUser = $randomReel->user;
+
+        $reelMedia = $randomReel->media
             ->map(function ($m) {
-
                 return [
                     'id' => $m->id,
-
                     'type' => $m->type,
-
-                    'url' => asset(
-                        'storage/' . $m->path
+                    'url' => \Storage::disk('r2')->url(
+                        ltrim($m->path, '/')
                     ),
                 ];
-
             })
             ->values();
 
-        /*
-        |--------------------------------------------------------------------------
-        | Return
-        |--------------------------------------------------------------------------
-        */
+        $reelData = [
+            'id' => $randomReel->id,
 
-        return [
+            'feed_type' => 'reel',
+            'post_type' => 'reel',
+            'is_reel' => true,
 
-                'id' =>
-                    $post->id,
+            'is_repost' => false,
+            'original_post_id' => $randomReel->original_post_id,
 
-                'feed_type' =>
-                    'post',
+            'reel_type' => $randomReel->reel_type,
+            'is_new_video' => (bool) $randomReel->is_new_video,
+            'reel_duration' => $randomReel->reel_duration,
+            'trim_start' => $randomReel->trim_start,
+            'trim_end' => $randomReel->trim_end,
 
-                'is_repost' =>
-                    $isRepost,
+            'is_advertisement' => false,
+            'advertisement' => null,
+            'reposted_by' => null,
 
-                'original_post_id' =>
-                    $post->original_post_id,
+            'content' => $randomReel->content,
+            'media' => $reelMedia,
 
-                'is_advertisement' =>
-                    !is_null(
-                        $post->advertisement_id
-                    ),
+            'user' => [
+                'id' => $reelUser->id,
+                'name' => trim(
+                    ($reelUser->first_name ?? '') . ' ' .
+                    ($reelUser->last_name ?? '')
+                ),
+                'image' => $reelUser->image,
+                'role' => $reelUser->role,
+            ],
 
-                'advertisement' =>
-                    $advertisement,
+            'is_live' => (bool) $randomReel->is_live,
+            'live_status' => $randomReel->live_status,
+            'live_room_name' => $randomReel->live_room_name,
 
-                'reposted_by' =>
-                    $repostedBy,
+            'live_started_at' => $randomReel->live_started_at
+                ? $randomReel->live_started_at->toISOString()
+                : null,
 
-                'content' =>
-                    $basePost->content,
+            'live_ended_at' => $randomReel->live_ended_at
+                ? $randomReel->live_ended_at->toISOString()
+                : null,
 
-                'media' =>
-                    $media,
+            'live_viewers_count' => (int) (
+                $randomReel->live_viewers_count ?? 0
+            ),
 
-                'user' =>
-                    $postUser,
+            'created_at' => $randomReel->created_at
+                ? $randomReel->created_at->diffForHumans()
+                : null,
+
+            'original_created_at' => $randomReel->created_at
+                ? $randomReel->created_at->diffForHumans()
+                : null,
+
+            'reactions_count' => $randomReel->reactions_count ?? 0,
+            'comments_count' => $randomReel->comments_count ?? 0,
+            'shares_count' => $randomReel->shares_count ?? 0,
+            'reposts_count' => $randomReel->reposts_count ?? 0,
+        ];
+ 
+        $insertAt = $posts->isEmpty()
+            ? 0
+            : random_int(0, $posts->count());
+
+        $posts->splice($insertAt, 0, [$reelData]);
+
+        $shownReelIds[] = (int) $randomReel->id;
+
+        Cache::put(
+            $reelCacheKey,
+            array_values(array_unique($shownReelIds)),
+            now()->addMinutes(30)
+        );
+    }
  
 
-                'is_live' =>
-                    (bool) $basePost->is_live,
+    $viewedProductIds = ProductView::where('user_id', $user->id)
+        ->pluck('product_id')
+        ->toArray();
 
-                'live_status' =>
-                    $basePost->live_status,
-
-                'live_room_name' =>
-                    $basePost->live_room_name,
-
-                'live_started_at' =>
-                    $basePost->live_started_at
-                        ? $basePost->live_started_at->toISOString()
-                        : null,
-
-                'live_ended_at' =>
-                    $basePost->live_ended_at
-                        ? $basePost->live_ended_at->toISOString()
-                        : null,
-
-                'live_viewers_count' =>
-                    (int) ($basePost->live_viewers_count ?? 0),
- 
-
-                'created_at' =>
-                    $post->created_at
-                        ? $post->created_at->diffForHumans()
-                        : null,
-
-                'original_created_at' =>
-                    $basePost->created_at
-                        ? $basePost->created_at->diffForHumans()
-                        : null,
- 
-
-                'reactions_count' =>
-                    $basePost->reactions_count ?? 0,
-
-                'comments_count' =>
-                    $basePost->comments_count ?? 0,
-
-                'shares_count' =>
-                    $basePost->shares_count ?? 0,
-
-                'reposts_count' =>
-                    $basePost->reposts_count ?? 0,
-
-            ];
-    })
-    ->filter()
-    ->values();
- 
     $products = Product::query()
-
+        ->whereNotIn('id', $viewedProductIds)
         ->where('visibility_unlocked', true)
-
         ->whereNotNull('visibility')
-
         ->where(function ($query) {
-
-            $query
-                ->whereNull('visibility_expires_at')
-                ->orWhere(
-                    'visibility_expires_at',
-                    '>',
-                    now()
-                );
-
+            $query->whereNull('visibility_expires_at')
+                ->orWhere('visibility_expires_at', '>', now());
         })
-
         ->with([
             'images',
-            'user:id,first_name,last_name,image',
+            'user:id,first_name,last_name,image,role',
         ])
-
         ->withCount('reviews')
- 
-
-        ->inRandomOrder()
-
+        ->orderByDesc('id')
         ->limit(10)
-
         ->get()
-
         ->map(function ($product) {
-
             $price = (float) $product->price;
-
             $discount = (float) $product->discount;
-
-            /*
-            |--------------------------------------------------------------------------
-            | Discount is subtracted directly from price
-            |--------------------------------------------------------------------------
-            */
-
-            $finalPrice = max(
-                0,
-                $price - $discount
-            );
+            $finalPrice = max(0, $price - $discount);
 
             return [
                 'id' => $product->id,
-
                 'feed_type' => 'product',
 
                 'title' => $product->title,
-
                 'description' => $product->description,
 
                 'price' => $price,
-
                 'discount' => $discount,
-
                 'final_price' => $finalPrice,
-
                 'currency' => $product->currency,
 
-                'reviews_count' =>
-                    $product->reviews_count ?? 0,
+                'reviews_count' => $product->reviews_count ?? 0,
 
-                'visibility' =>
-                    $product->visibility,
-
-                'visibility_unlocked' =>
-                    (bool) $product->visibility_unlocked,
-
-                'visibility_started_at' =>
-                    $product->visibility_started_at,
-
-                'visibility_expires_at' =>
-                    $product->visibility_expires_at,
+                'visibility' => $product->visibility,
+                'visibility_unlocked' => (bool) $product->visibility_unlocked,
+                'visibility_started_at' => $product->visibility_started_at,
+                'visibility_expires_at' => $product->visibility_expires_at,
 
                 'user' => $product->user
                     ? [
                         'id' => $product->user->id,
-                        'name' =>
+                        'name' => trim(
                             $product->user->first_name . ' ' .
-                            $product->user->last_name,
-                        'image' =>
-                            $product->user->image,
+                            $product->user->last_name
+                        ),
+                        'image' => $product->user->image,
+                        'role' => $product->user->role,
                     ]
                     : null,
 
                 'images' => $product->images
-                ->map(function ($image) {
-                    return [
-                        'id' => $image->id,
-                        'url' => asset(
-                            'storage/' . $image->image_path
-                        ),
-                    ];
-                })
-                ->values(),
+                    ->map(function ($image) {
+                        return [
+                            'id' => $image->id,
+                            'url' => \Storage::disk('r2')->url(
+                                $image->image_path
+                            ),
+                        ];
+                    })
+                    ->values(),
             ];
         })
         ->values();
@@ -697,22 +1081,452 @@ public function index(Request $request)
     return response()->json([
         'status' => true,
 
-        'posts' => $posts,
-
+        'posts' => $posts->values(),
         'products' => $products,
 
         'posts_count' => $posts->count(),
-
         'products_count' => $products->count(),
 
         'is_refresh' => $isRefresh,
+
+        'per_page' => $perPage,
+        'has_more' => $hasMorePosts,
+        'next_cursor' => $nextCursor,
+        'feed_session' => $feedSession,
     ]);
 }
+
+
+
+public function videoIndex(Request $request)
+{
+    $user = $request->user();
+
+    if (!$user) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Unauthenticated.',
+        ], 401);
+    }
+
+    $isRefresh = $request->boolean('refresh');
+    $perPage = 12;
+
+    $cursor = $request->input('cursor', 0);
+
+    if (
+        !is_numeric($cursor) ||
+        (int) $cursor < 0 ||
+        (string) $cursor !== (string) (int) $cursor
+    ) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Invalid feed cursor.',
+        ], 422);
+    }
+
+    $cursor = (int) $cursor;
+
+    $requestedSession = $request->input('feed_session');
+
+    if (
+        $requestedSession !== null &&
+        (
+            !is_string($requestedSession) ||
+            !Str::isUuid($requestedSession)
+        )
+    ) {
+        return response()->json([
+            'status' => false,
+            'message' => 'Invalid feed session.',
+        ], 422);
+    }
+
+    $feedSession = $requestedSession;
+
+    $feedCacheKey = $feedSession
+        ? "public_video_feed:{$user->id}:{$feedSession}"
+        : null;
+
+    $feedIds = (!$isRefresh && $feedCacheKey)
+        ? Cache::get($feedCacheKey)
+        : null;
+
+    $createNewSession = (
+        $isRefresh ||
+        !is_array($feedIds) ||
+        !$feedSession
+    );
+
+    // Only public posts containing video media.
+    $baseVideosQuery = Post::query()
+        ->whereHas('user')
+        ->where('visibility', 'public')
+        ->where(function ($query) {
+            $query->whereNull('post_type')
+                ->orWhere('post_type', '!=', 'reel');
+        })
+        ->whereHas('media', function ($query) {
+            $query->where('type', 'video');
+        })
+        ->with([
+            'user:id,first_name,last_name,image,role',
+            'user.upgrade',
+            'user.approvedUpgradeQuestions',
+            'media',
+            'advertisement',
+            'originalPost' => function ($query) {
+                $query->withCount([
+                    'reactions',
+                    'comments',
+                    'shares',
+                    'reposts',
+                ]);
+            },
+            'originalPost.user:id,first_name,last_name,image,role',
+            'originalPost.user.upgrade',
+            'originalPost.user.approvedUpgradeQuestions',
+            'originalPost.media',
+        ])
+        ->withCount([
+            'reactions',
+            'comments',
+            'shares',
+            'reposts',
+        ]);
+
+    if ($createNewSession) {
+
+        $feedSession = (string) Str::uuid();
+
+        $feedCacheKey =
+            "public_video_feed:{$user->id}:{$feedSession}";
+
+        $eligibleVideosQuery = clone $baseVideosQuery;
+
+        $viewedVideoIds = PostView::where('user_id', $user->id)
+            ->pluck('post_id')
+            ->all();
+
+        if (!empty($viewedVideoIds)) {
+            $eligibleVideosQuery->whereNotIn(
+                'id',
+                $viewedVideoIds
+            );
+        }
+
+        $feedIds = $eligibleVideosQuery
+            ->reorder()
+            ->pluck('id')
+            ->shuffle()
+            ->values()
+            ->all();
+
+        Cache::put(
+            $feedCacheKey,
+            $feedIds,
+            now()->addMinutes(30)
+        );
+
+        $cursor = 0;
+    }
+
+    $batchIds = array_slice(
+        $feedIds,
+        $cursor,
+        $perPage
+    );
+
+    $nextOffset = $cursor + count($batchIds);
+
+    $hasMorePosts = $nextOffset < count($feedIds);
+
+    $nextCursor = $hasMorePosts
+        ? $nextOffset
+        : null;
+
+    $batchVideos = empty($batchIds)
+        ? collect()
+        : (clone $baseVideosQuery)
+            ->whereIn('id', $batchIds)
+            ->get()
+            ->keyBy('id');
+
+    $videos = collect($batchIds)
+        ->map(fn ($id) => $batchVideos->get($id))
+        ->filter()
+        ->map(function ($post) {
+
+            $isRepost = !is_null($post->original_post_id);
+
+            $basePost = $isRepost
+                ? $post->rootOriginal()
+                : $post;
+
+            if (
+                !$basePost ||
+                !$post->user ||
+                !$basePost->user
+            ) {
+                return null;
+            }
+
+            // Keep only videos from the original post.
+            $media = $basePost->media
+                ->where('type', 'video')
+                ->map(function ($m) {
+                    return [
+                        'id' => $m->id,
+                        'type' => $m->type,
+                        'url' => asset(
+                            'storage/' . ltrim($m->path, '/')
+                        ),
+                    ];
+                })
+                ->values();
+
+            if ($media->isEmpty()) {
+                return null;
+            }
+
+            $advertisement = $post->advertisement
+                ? [
+                    'id' => $post->advertisement->id,
+                    'type' => $post->advertisement->type,
+                ]
+                : null;
+
+            $repostedBy = $isRepost
+                ? [
+                    'id' => $post->user->id,
+                    'name' => trim(
+                        $post->user->first_name . ' ' .
+                        $post->user->last_name
+                    ),
+                    'image' => $post->user->image,
+                    'role' => $post->user->role,
+                    'upgrade' => $post->user->upgrade &&
+                        $post->user->upgrade->status === 'approved'
+                            ? [
+                                'profile_type' => $post->user->upgrade->profile_type,
+                                'status' => $post->user->upgrade->status,
+                            ]
+                            : null,
+                ]
+                : null;
+
+            $postUser = [
+                'id' => $basePost->user->id,
+                'name' => trim(
+                    $basePost->user->first_name . ' ' .
+                    $basePost->user->last_name
+                ),
+                'image' => $basePost->user->image,
+                'role' => $basePost->user->role,
+
+                'upgrade' => $basePost->user->upgrade &&
+                    $basePost->user->upgrade->status === 'approved'
+                        ? [
+                            'profile_type' => $basePost->user->upgrade->profile_type,
+                            'status' => $basePost->user->upgrade->status,
+                            'business_description' => $basePost->user->upgrade->business_description,
+                        ]
+                        : null,
+
+                'approved_questions' => (
+                    $basePost->user->upgrade &&
+                    $basePost->user->upgrade->status === 'approved' &&
+                    $basePost->user->upgrade->profile_type === 'question_page'
+                )
+                    ? $basePost->user->approvedUpgradeQuestions
+                        ->where('post_id', $basePost->id)
+                        ->map(fn ($question) => [
+                            'id' => $question->id,
+                            'post_id' => $question->post_id,
+                            'category' => $question->category,
+                            'question' => $question->question,
+                            'answer' => $question->answer,
+                            'approved_at' => $question->approved_at,
+                        ])->values()
+                    : [],
+            ];
+
+            return [
+                'id' => $post->id,
+
+                'feed_type' => 'video',
+                'post_type' => $post->post_type,
+                'is_reel' => false,
+
+                'is_repost' => $isRepost,
+                'original_post_id' => $post->original_post_id,
+
+                'reel_type' => null,
+                'is_new_video' => false,
+                'reel_duration' => null,
+                'trim_start' => $basePost->trim_start,
+                'trim_end' => $basePost->trim_end,
+
+                'is_advertisement' => !is_null(
+                    $post->advertisement_id
+                ),
+
+                'advertisement' => $advertisement,
+                'reposted_by' => $repostedBy,
+
+                'content' => $basePost->content,
+                'media' => $media,
+                'user' => $postUser,
+
+                'is_live' => (bool) $basePost->is_live,
+                'live_status' => $basePost->live_status,
+                'live_room_name' => $basePost->live_room_name,
+
+                'live_started_at' => $basePost->live_started_at
+                    ? $basePost->live_started_at->toISOString()
+                    : null,
+
+                'live_ended_at' => $basePost->live_ended_at
+                    ? $basePost->live_ended_at->toISOString()
+                    : null,
+
+                'live_viewers_count' => (int) (
+                    $basePost->live_viewers_count ?? 0
+                ),
+
+                'created_at' => $post->created_at
+                    ? $post->created_at->diffForHumans()
+                    : null,
+
+                'original_created_at' => $basePost->created_at
+                    ? $basePost->created_at->diffForHumans()
+                    : null,
+
+                'reactions_count' => $post->reactions_count ?? 0,
+                'comments_count' => $post->comments_count ?? 0,
+                'shares_count' => $post->shares_count ?? 0,
+                'reposts_count' => $post->reposts_count ?? 0,
+            ];
+        })
+        ->filter()
+        ->values();
+
+    return response()->json([
+        'status' => true,
+
+        'posts' => $videos,
+        'products' => [],
+
+        'posts_count' => $videos->count(),
+        'products_count' => 0,
+
+        'is_refresh' => $isRefresh,
+
+        'per_page' => $perPage,
+        'has_more' => $hasMorePosts,
+        'next_cursor' => $nextCursor,
+        'feed_session' => $feedSession,
+    ]);
+}
+
+
+    public function markFeedReel(Request $request, $postId)
+    {
+        $user = $request->user();
+
+        if (!$user) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Unauthenticated.',
+            ], 401);
+        }
+
+        // Only actual reels can be marked as reel views.
+        $reel = Post::query()
+            ->where('id', $postId)
+            ->where('post_type', 'reel')
+            ->first();
+
+        if (!$reel) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Reel not found.',
+            ], 404);
+        }
+
+        // Respect the reel's visibility.
+        $canView = $reel->visibility === 'public'
+            || (
+                $reel->visibility === 'private'
+                && (int) $reel->user_id === (int) $user->id
+            );
+
+        if (
+            $reel->visibility === 'friends'
+            && (
+                (int) $reel->user_id === (int) $user->id
+                || in_array(
+                    (int) $reel->user_id,
+                    array_map(
+                        'intval',
+                        $user->allFriendIds()->toArray()
+                    ),
+                    true
+                )
+            )
+        ) {
+            $canView = true;
+        }
+
+        if (!$canView) {
+            return response()->json([
+                'status' => false,
+                'message' => 'You are not allowed to view this reel.',
+            ], 403);
+        }
+
+        // Create one view record per user and reel.
+        $view = PostView::query()
+            ->firstOrCreate([
+                'user_id' => $user->id,
+                'post_id' => $reel->id,
+            ]);
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Reel marked as viewed.',
+            'reel_id' => $reel->id,
+            'viewed' => true,
+            'already_viewed' => !$view->wasRecentlyCreated,
+        ]);
+    }
+
+
+
+public function markProductViewed(Request $request, $productId)
+{
+    $user = $request->user();
+
+    $product = Product::findOrFail($productId);
+
+    ProductView::firstOrCreate([
+        'user_id' => $user->id,
+        'product_id' => $product->id,
+    ]);
+
+    return response()->json([
+        'status' => true,
+        'product_id' => $product->id,
+    ]);
+}
+
+
 
 public function show($id)
 {
     $post = Post::with([
-        'user:id,first_name,last_name,image',
+        'user:id,first_name,last_name,image,role',
+        'user.upgrade',
         'media',
         'reactions',
         'comments.user',
@@ -729,6 +1543,7 @@ public function show($id)
     ->where('post_type', '!=', 'reel')
     ->findOrFail($id);
 
+    // Format media URLs
     $post->media->transform(function ($media) {
         $media->url = $media->url
             ?? ($media->path
@@ -738,31 +1553,113 @@ public function show($id)
         return $media;
     });
 
+    // Return approved questions belonging to this post
+    $approvedQuestions = collect();
+
+    if (
+        $post->user &&
+        $post->user->upgrade &&
+        $post->user->upgrade->status === 'approved' &&
+        $post->user->upgrade->profile_type === 'question_page'
+    ) {
+        $approvedQuestions = $post->user
+            ->approvedUpgradeQuestions()
+            ->where('post_id', $post->id)
+            ->get([
+                'id',
+                'post_id',
+                'category',
+                'question',
+                'answer',
+                'approved_at',
+            ]);
+    }
+
+    // Add questions inside the user object
+    if ($post->user) {
+        $post->user->setAttribute(
+            'approved_questions',
+            $approvedQuestions
+        );
+    }
+
     return response()->json([
         'post' => $post,
     ]);
 }
 
 
-public function hide(Post $post)
-{
-    $userId = auth()->id();
 
-    // Hide for 7 days (change as you like)
+ 
+
+public function hide(Request $request, Post $post)
+{
+    $request->validate([
+        'reason' => [
+            'required',
+            'string',
+            'max:255',
+            'in:Seen this before,This is fake or misleading,This content is inappropriate,I think this is fraud or a scam,This content is copyrighted or copied,Why was this content/ad approved?',
+        ],
+    ]);
+
+    $user = auth()->user();
+
     $hiddenUntil = Carbon::now()->addDays(7);
 
     HiddenPost::updateOrCreate(
         [
-            'user_id' => $userId,
+            'user_id' => $user->id,
             'post_id' => $post->id,
         ],
         [
+            'reason' => $request->reason,
             'hidden_until' => $hiddenUntil,
         ]
     );
+ 
 
-    return response()->json(['message' => 'Post hidden for you']);
+    $contentType = $post->is_advertisement === true
+        ? 'Advertisement'
+        : 'Post';
+
+   Mail::raw(
+    "A user has hidden a {$contentType} and provided a reason.\n\n" .
+    "User:\n" .
+    "Name: " . ($user->name ?? 'Unknown') . "\n" .
+    "Email: " . ($user->email ?? 'Unknown') . "\n" .
+    "User ID: " . $user->id . "\n\n" .
+
+    "{$contentType}:\n" .
+    "Post ID: " . $post->id . "\n" .
+    "Post Owner: " . ($post->user?->name ?? 'Unknown') . "\n" .
+    "Post Owner ID: " . ($post->user_id ?? 'Unknown') . "\n\n" .
+
+    "Reason:\n" .
+    $request->reason . "\n\n" .
+
+    "Content:\n" .
+    ($post->content ?? 'No content') . "\n\n" .
+
+    "Hidden Until:\n" .
+    $hiddenUntil->format('Y-m-d H:i:s'),
+
+    function ($message) use ($contentType, $post) {
+        $message
+            ->to(config('mail.admin_report_email'))
+            ->subject(
+                "{$contentType} Hidden by User - Post #{$post->id}"
+            );
+    }
+);
+
+    return response()->json([
+        'success' => true,
+        'message' => "{$contentType} hidden for you",
+    ]);
 }
+
+
 
 
 public function downloadVideo(Request $request, $postId)
@@ -957,11 +1854,8 @@ public function sharePost(Request $request, $chatId)
             'shares_count' => $post->fresh()->shares_count
         ]);
     } catch (\Throwable $e) {
-        \Log::error('sharePost error', [
-            'error' => $e->getMessage(),
-        ]);
 
-        return response()->json([
+    return response()->json([
             'status' => false,
             'error' => $e->getMessage(),
         ], 500);
@@ -1226,7 +2120,7 @@ public function destroyImage($id)
     $post = $media->post;
 
     // Delete file
-    \Storage::disk('public')->delete($media->path);
+    \Storage::disk('r2')->delete($media->path);
 
     // Delete media record
     $media->delete();
@@ -1471,12 +2365,6 @@ public function Search(Request $request)
 
     } catch (\Throwable $e) {
 
-        \Log::error('POST VIEW ERROR', [
-            'post_id' => $post->id,
-            'user_id' => auth()->id(),
-            'error' => $e->getMessage(),
-        ]);
-
         return response()->json([
             'status' => false,
             'message' => 'Unable to record view.',
@@ -1600,9 +2488,7 @@ public function indexVideo()
                         return [
                             'id' => $m->id,
                             'type' => $m->type,
-                            'url' => asset(
-                                'storage/' . $m->path
-                            ),
+                            'url' => \Storage::disk('r2')->url($m->path),
                         ];
                     })
                     ->values(),
@@ -1658,12 +2544,7 @@ public function nextVideo(Request $request, Post $post)
         'show_advertisement',
         false
     );
-
-    /*
-    |--------------------------------------------------------------------------
-    | SHOW ADVERTISEMENT
-    |--------------------------------------------------------------------------
-    */
+ 
     if ($showAdvertisement) {
 
         $advertisement = $this->getRandomAdvertisement($userId);
@@ -1685,16 +2566,7 @@ public function nextVideo(Request $request, Post $post)
         }
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | NORMAL VIDEOS ONLY
-    |--------------------------------------------------------------------------
-    |
-    | Never include:
-    | - reels
-    | - advertisement posts
-    |
-    */
+    
     $nextPost = Post::where('post_type', 'post')
         ->whereNull('advertisement_id')
         ->whereHas('media', function ($q) {
@@ -1710,24 +2582,7 @@ public function nextVideo(Request $request, Post $post)
             'media',
         ])
         ->first();
-
-    /*
-    |--------------------------------------------------------------------------
-    | NO MORE UNVIEWED VIDEOS
-    |--------------------------------------------------------------------------
-    |
-    | IMPORTANT:
-    | Do NOT search backwards here.
-    |
-    | Searching backwards was causing:
-    |
-    | Video 13
-    |    ↓
-    | Video 1
-    |
-    | instead of showing the reset popup.
-    |
-    */
+ 
     if (!$nextPost) {
 
         return response()->json([
@@ -1738,11 +2593,7 @@ public function nextVideo(Request $request, Post $post)
         ]);
     }
 
-    /*
-    |--------------------------------------------------------------------------
-    | RETURN NEXT NORMAL VIDEO
-    |--------------------------------------------------------------------------
-    */
+     
     return response()->json([
         'status' => true,
         'type' => 'video',
@@ -1797,8 +2648,8 @@ private function formatVideoPost(
 
                 'type' => 'video',
 
-                'url' => asset(
-                    'storage/' . $video->path
+                'url' => \Storage::disk('r2')->url(
+                    $video->path
                 ),
             ]
             : null,
@@ -1810,8 +2661,8 @@ private function formatVideoPost(
 
                     'type' => 'video',
 
-                    'url' => asset(
-                        'storage/' . $video->path
+                    'url' => \Storage::disk('r2')->url(
+                        $video->path
                     ),
                 ],
             ]
@@ -1966,26 +2817,7 @@ private function getRandomAdvertisement($userId)
         ])
         ->get();
 
-    \Log::info('ADVERTISEMENT CHECK', [
-        'user_id' => $userId,
-        'count_before_audience_filter' => $advertisements->count(),
-        'advertisements' => $advertisements->map(function ($ad) {
-            return [
-                'id' => $ad->id,
-                'status' => $ad->status,
-                'visibility_unlocked' =>
-                    $ad->visibility_unlocked,
-                'audience' => $ad->audience,
-                'expires_at' =>
-                    $ad->visibility_expires_at,
-                'post_id' =>
-                    $ad->post?->id,
-                'media_count' =>
-                    $ad->post?->media?->count(),
-            ];
-        })->values(),
-    ]);
-
+     
     $advertisements = $advertisements->filter(
         function ($advertisement) use ($userId) {
 
@@ -2000,12 +2832,7 @@ private function getRandomAdvertisement($userId)
         }
     );
 
-    \Log::info('ADVERTISEMENT AFTER AUDIENCE FILTER', [
-        'user_id' => $userId,
-        'count' => $advertisements->count(),
-        'ids' => $advertisements->pluck('id')->values(),
-    ]);
-
+   
     if ($advertisements->isEmpty()) {
         return null;
     }
@@ -2026,7 +2853,9 @@ private function formatAdvertisementPost(
         return [
             'id' => $m->id,
             'type' => $m->type,
-            'url' => asset('storage/' . $m->path),
+
+            // Fetch media from Cloudflare R2
+            'url' => \Storage::disk('r2')->url($m->path),
         ];
     })->values();
 
@@ -2098,6 +2927,7 @@ private function formatAdvertisementPost(
                 ->visibility_expires_at
                 ?->toISOString(),
     ];
-} 
+}
+
 }
 

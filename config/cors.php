@@ -1,21 +1,33 @@
 <?php
 
 return [
-    'paths' => ['api/*', 'sanctum/csrf-cookie','video/*', 'media/*', 'image/*', 'images/*', 'storage/*', 'video/stream/*'],
+    'paths' => [
+    'api/*',
+    'sanctum/csrf-cookie',
+    'broadcasting/auth',
+    'video/*',
+    'media/*',
+    'image/*',
+    'images/*',
+    'storage/*',
+    'video/stream/*',
+],
 
-    'allowed_methods' => ['*'],
+'allowed_methods' => ['*'],
 
-    'allowed_origins' => ['http://localhost:3000', 'http://127.0.0.1:3000'],
+'allowed_origins' => [
+    'http://127.0.0.1:3000',
+],
 
-    'allowed_origins_patterns' => [],
+'allowed_origins_patterns' => [],
 
-    'allowed_headers' => ['*'],
+'allowed_headers' => ['*'],
 
-    'exposed_headers' => [],
+'exposed_headers' => [],
 
-    'max_age' => 0,
+'max_age' => 0,
 
-    'supports_credentials' => true,
+'supports_credentials' => true,
 ];
 
 

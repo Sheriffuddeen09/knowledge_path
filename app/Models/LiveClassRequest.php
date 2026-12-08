@@ -16,6 +16,10 @@ class LiveClassRequest extends Model
         'cleared_by_teacher',
     ];
 
+    public function user()
+    {
+        return $this->belongsTo(User::class, 'user_id');
+    }
     // Student who sent the request
     public function student()
     {
