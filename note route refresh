@@ -20,5 +20,3 @@ DB::table('user_badges')->insert([
 
 php artisan reverb:start --host=0.0.0.0 --port=8080
 
-
-* add cloudflare to send (message), sendVoice, product
