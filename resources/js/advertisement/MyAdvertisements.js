@@ -19,7 +19,7 @@ import api from "../Api/axios";
 
 export default function MyAdvertisements() {
 
-    // selected
+    // Create
     const navigate = useNavigate();
 
     const [advertisements, setAdvertisements] =
@@ -241,7 +241,7 @@ export default function MyAdvertisements() {
 
             await api.delete(
 
-                `/api/advertisement/${selectedAdvertisement.id}Vvisibility`
+                `/api/advertisement/${selectedAdvertisement.id}visibility`
 
             );
 
@@ -446,7 +446,7 @@ export default function MyAdvertisements() {
                     </p>
 
 
-                    <button
+                    {/* <button
                         type="button"
                         onClick={() =>
                             navigate(
@@ -466,7 +466,7 @@ export default function MyAdvertisements() {
 
                         Create Advertisement
 
-                    </button>
+                    </button> */}
 
                 </div>
 
@@ -520,7 +520,7 @@ export default function MyAdvertisements() {
                     ">
 
                         Manage your advertisements,
-                    Vvisibility and expiry.
+                    visibility and expiry.
 
                     </p>
 
@@ -972,7 +972,7 @@ export default function MyAdvertisements() {
                                         </div>
 
 
-                                        {/* ACTIONS */}
+                                        {/*  */}
 
                                         
 
@@ -1324,7 +1324,7 @@ export default function MyAdvertisements() {
 
                                 Your advertisement will
                                 be renewed using the same
-                            Vvisibility level.
+                            visibility level.
 
                             </p>
 
